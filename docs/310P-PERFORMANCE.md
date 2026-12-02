@@ -1,6 +1,6 @@
 # Ascend 310P3 性能特性实测 (Atlas 300I Duo)
 
-对 Atlas 300I Duo (双 310P3) 的算力、带宽、延迟、指令吞吐等硬件特性的实测记录。除标注"标称"外均为本机实测 (驱动 26.1.1, CANN 9.0.0, 2026-11)。时钟按 1.08GHz 折算周期数。
+对 Atlas 300I Duo (双 310P3) 的算力、带宽、延迟、指令吞吐等硬件特性的实测记录。除标注"标称"外均为本机实测 (驱动 26.1.1, CANN 9.0.0, 2026-11 ~ 12)。时钟按 1.08GHz 折算周期数。部分结论来自大模型推理工程开发期的内嵌实测, 无独立测试台, 以文字结论为准。
 
 测试代码在本机 (未入库): `/root/local_llm/npu_test/bandwidth` (带宽)、`/root/local_llm/tests/npu_vlat` (指令吞吐/延迟/启动开销)、`/root/local_llm/tests/npu_cube` (mmad 布局)、`/root/local_llm/tests/npu_l2` (片上缓存)、`/root/local_llm/tests/npu_api` (API 行为)、`/root/local_llm/tests/npu_p2p` (双芯互联/host 传输)、`/root/local_llm/tests/npu_sync` (同步原语延迟)、`/root/local_llm/tests/npu_doorbell` (GM 标志位 doorbell / host 内存映射探测)、`/root/local_llm/tests/npu_bar` (PCIe BAR 窗口探测与 GM 扫描)、`/root/local_llm/tests/npu_bar_db` (全 BAR MMIO doorbell)。
 
@@ -16,6 +16,7 @@
 - 每颗 48GB LPDDR4X; 标称带宽 204.8 GB/s
 - **关闭 DDR ECC** (`npu-smi set -t ecc-enable -i <id> -d 0`, 重启生效) 后: 可见容量 +3GB (inline ECC 占 1/16), 两颗分别为 47301/46717 MB; ACL 实际可分配 ~46.2GB (设备侧 OS/固件预留 ~2GB + 常驻 ~1.4GB, 无法消除)
 - 开 ECC 时带宽也明显缩水 (见下)
+- **分配行为**: `aclrtMalloc` 用 `ACL_MEM_MALLOC_HUGE_FIRST` 吃掉几十 GB 大块后大页池碎片化, 随后的中等块 (实测 200MB 级) 可能分配失败 — 常驻大块用 HUGE_FIRST, 其余缓冲用 `ACL_MEM_MALLOC_NORMAL_ONLY` 避开大页池; 另外部分芯 (实测同卡第二颗) npu-smi / `aclrtGetMemInfo` 报的 free 偏高 200-300MB, 实际余量以试分配为准
 
 ## 3. 带宽
 
@@ -29,6 +30,7 @@
 | 单核 MTE2 (从缓存) | ~126 GB/s | 1010/8 |
 
 - 拷贝粒度 64KB 与 192KB 无差别; 两颗芯片同时压测互不影响
+- 流式 gemm/gemv 类 kernel 的实际带宽由**单次指令发射摊薄的数据行数**决定, 而非访问连续性: 同样数据量, 每次发射摊 4 个 16 行块只有 ~107GB/s, 摊 16 块可达 180 (≈顺序读理想值); 按查表散跳读 8 个不连续区域与顺序读几乎无差
 - 含义: 流式读大数据 (如每 token 过一遍的权重) 只有 204; 反复读的小数据 (≤16MB) 接近免费
 - host↔device (pinned 内存, aclrtMallocHost): d2h 25.1 GB/s / h2d 28.6 GB/s; 20KB 往返 (d2h+h2d) 单独压测 ~12.5µs, 但嵌在正常流程里的同步 aclrtMemcpy 实测只有 **~0.5µs/次** (单独压测的 6µs 大头不在拷贝本身); 非 pinned 内存会明显变慢
 
@@ -79,7 +81,8 @@ fp32 乘加折算全片峰值仅 **~0.55 TFLOPS** (与 cube 差 128 倍)。各�
 | 向量指令后紧跟 PIPE_ALL | +~16 ns (排空) |
 | MTE2 拷贝 + 前后 barrier 的串行化 | ≈ 完整 DMA 延迟 (16KB 约 250ns) |
 
-- Level-2 API 每次调用重设 mask, 标量开销大; 热路径用 Level-0 + SetVectorMask 一次设满
+- Level-2 API 每次调用重设 mask, 标量开销大; 热路径用 Level-0 + SetVectorMask 一次设满 (Level-2 调用结束会把 mask 恢复为满, 与 Level-0 isSetMask=false 混用安全)
+- 预入队流 (FAST_LAUNCH) 中相邻 kernel 的边界只要 ~5-7µs (含 TPipe 初始化/事件分配); 实测把 4 个链式 kernel 融成单 kernel + 3 次核间 GM 槽位屏障反而更慢 (+17µs) — **核间 GM 屏障比 kernel 边界贵, 链式小 kernel 不值得为省边界而融合**。自建 GM 屏障注意: 多核写同一 cacheline 再 dcci 回写会互相覆盖 (丢失更新), 每核的槽必须按 64B cacheline 隔离
 - 手写跨管线 SetFlag/WaitFlag 的事件 id 必须用 `GetTPipePtr()->AllocEventID<>()` 分配, 写死数字会与框架内部冲突 (症状: 形状相关的确定性错数)
 - **WaitFlag\<SRC_DST\> 由 DST 管线执行**: 事件类型按"等待方是谁"选 — 要挡 MTE2 重载必须用 MTE3_MTE2/V_MTE2; 误用 MTE3_V 时等待发生在 V 管线, MTE2 完全不被挡直接覆盖在用缓冲
 
@@ -99,6 +102,13 @@ fp32 乘加折算全片峰值仅 **~0.55 TFLOPS** (与 cube 差 128 倍)。各�
 - host 中转往返 (pinned): 20KB 一来一回 ~12.5µs; [1][5120] f32 的 all-reduce 模拟 (sync + d2h×2 + barrier + h2d×2) ~19µs/次, [256][5120] ~832µs/次
 - 两芯各自的 host 传输可同时进行, 实测互不明显干扰
 
+## 6.5 多卡与混合环境 (4x Atlas 300I Duo = 8 芯同宿主机实测)
+
+- 4 张卡挂在同一 PCIe switch 级联下, **共享一条 Gen4 x16 上行**: 单卡独跑 d2h 26.3 / h2d 28.8 GB/s, 多卡同跑合计恒 ~28.8 GB/s; 带宽按卡层级均分、work-conserving (慢流全额保证, 余量给快流)、流加入/退出即时重分配; d2h 与 h2d 全双工互不抢占 (测试代码 `/root/local_llm/tests/npu_4card_bw`, 未入库)
+- **多线程并发小拷贝不被驱动串行化**: 8 线程各对自己芯 4B 同步拷贝, 单次 5.9→7.9µs (+34%), 合计近线性; 对 8 芯扇出 h2d 全完成 ~11µs, 收齐 d2h ~11µs, 完整往返 21.5µs
+- **拥塞下小拷贝延迟有界无病态**: 基线 p50 ~5.8µs / p99 ~7µs; 3 张卡大包打满上行时, 小拷贝的数据或完成确认若要过打满的那个方向就排队 (+10~37µs, 最差 ~42µs, 全场 p99 <47µs, max <70µs)。设计上避免在正做同向大传输的卡上同步轮询
+- **与 NVIDIA GPU 同进程混用正常**: 单进程同时初始化 CUDA 与 ACL, 交替调用、双线程并发传输各自满速互不影响 (GPU 走独立 PCIe 通道)
+
 ## 7. mmad 数据通路与布局 (dav_m200 实测)
 
 - 布局: L0A zZ `[M1][K1][16m][16k]`; L0B `[K1][N1][16n][16k]` (fractal 内 n 行 k 列; 若存成 [16k][16n] 则 LoadData `ifTranspose=1` 硬件转置); L0C `[N1][M1][16m][16n]`
@@ -108,6 +118,8 @@ fp32 乘加折算全片峰值仅 **~0.55 TFLOPS** (与 cube 差 128 倍)。各�
 - mmad 类型组合 (dav_m200): fp16 之外的整数组合只支持 (i8,i8)/(u8,i8)/(u8,u8); **b8 的 LoadData 转置是按 u16 做 16×16 转置** (一个 u16 的两个字节分别落到 k 和 k+16), 布局要按这个语义反推
 - `LoadData2DParams` 的 `srcStride` (源 fractal 间隔, 单位 fractal) 与 `dstGap` (目的 fractal 间隙, 0=连续) 都可用, 配合可把 L1 的 [K1][M1]/[N1][K1] 序装成 L0 目标序; **L1→L0A 也支持 ifTranspose** (m200 实测)
 - L0C 可划多个分区独立 init/累加共存, 跨很多条其他 mmad 后再 accumulate 同一分区也可靠
+- fractal 布局当累加器时, 清零范围必须覆盖占用的**全部 fractal 段** (段数 × 256 元素), 不是"有效行数 × 行宽" — 有效行散布在所有段里, 漏清的段是脏数据直接进结果
+- GM 原子累加可用: `SetAtomicAdd<float>()` 包住 MTE3 DataCopy 即逐元素 f32 原子加, 与普通写出基本同价 — 实测把原子散射写改成紧凑顺序写几乎不省时间, 小块写出的固定成本在 DMA 描述符数量 (行数 × 列块数), 不在原子性或地址离散度
 
 ## 8. ISA 与运行时的坑 (会静默出错)
 
@@ -122,3 +134,14 @@ fp32 乘加折算全片峰值仅 **~0.55 TFLOPS** (与 cube 差 128 倍)。各�
 9. **向量单元会把 fp16 次正规数 flush 成 0** (如 scale 预除后掉入 2^-24~2^-15 区间的值); 需要小 fp16 常量时在 f32 域派生, 或在 host 侧把次正规钳 0 保持两端一致
 10. f32 Exp 对大正数溢出产生垃圾且 **垃圾 ×0 不保证得 0** (做 mask 乘之前要先 Mins 钳住); Ln(0) = -inf 会让后续差值变 NaN (前面先 Maxs(1e-30))。这类"数学上该是 0 的部分"只在真实数据分布下触发, 随机测试难覆盖
 11. **GM 标量自旋轮询必须 `__gm__ volatile` 指针读 + 每次读前 dcci** (`DataCacheCleanAndInvalid<T, CacheLine::SINGLE_CACHE_LINE>`, m200 用 2 参数版): 非 volatile 的 `GlobalTensor::GetValue` 轮询会被编译器把读提升出循环 (dcci intrinsic 不带 memory clobber), 加了 dcci 也永久卡死; 有 volatile 但无 dcci 则首轮冷 cache 侥幸通过、第二轮起一直读缓存旧值。写标志位同样要在写后 dcci 才对 host 可见
+12. **MulAddDst 的 src1RepStride 非零直接 aicore 异常 (507015)**, repeat 32/64 都炸; src1RepStride=0 时大 repeat 正常; Mul/Add 的 src1 步长则任意值都可以。需要 src1 跨 repeat 推进的三元累加: 要么换调用形状让 src1 固定 (把推进的维度放到 dst/src0 的 RepStride 上), 要么拆成 Mul+Mul+大 repeat Add (多一次 f32 舍入, ULP 级差异)
+13. **DataCopy 的元素数 × sizeof 必须是 32B 整倍数**, 否则尾部被静默截断、目的区残留旧值 (如拷 244 个 i32 = 976B 时最后 4 个是垃圾); host 侧元数据表要补齐到 32B 的整数倍再拷。表现为"只有用到尾部元素的 case 出错"且非确定, 极难定位。另: 多 burst DataCopy (nburst>1) 的源地址每个 burst 都前进, 想把单行源广播到多行必须逐行发多条, 不能 nburst=行数
+14. **Cast f32→half 只能用 CAST_NONE** (默认 RNE 舍入); 该方向传 CAST_RINT 产生垃圾值/NaN。CAST_RINT 仅用于 →整数方向
+15. 归约/搬运类 API 的输出布局怪癖 (单 repeat 都正常, 多 repeat 各有雷): PairReduceSum 多 repeat 且 dstRepStride=4 (紧凑) 时第二个 repeat 丢失, =8 (散布) 正常; GatherMask 多 repeat 输出不紧凑 (模式 1/2 = 奇偶取 b32/b16, 3~6 = 每 4 取 1 偏移 0~3); BlockReduceSum 每 repeat 吃 mask 个元素、输出 per-8 连续; WholeReduceSum 需 dstRepStride=1 输出才连续
+16. vgather (Gather) f32 功能可用且精确: offsets 是相对 src tensor 起始的 **u32 字节偏移表**, 可做 UB 内任意置换 (偏移表可用 Level-2 CreateVecIndex + Muls/Adds 向量生成); 但吞吐差 (见第 4 节), 只适合每次调用一次的小表, 不能进热循环
+17. 逐行"标量读 + 短向量指令 + barrier"的链极贵 (~300-400ns/行, 十万行级就是几十 ms): 行级标量要先用 Brcb/Duplicate 一次性做成广播表再走整块二元指令; 慢指令 (如 MulAddDst) 绝不能拆成 64B 小 repeat (repeat 数 ×4 且其单价最高)
+
+## 9. 工具链杂项
+
+- 编译实际生效的 Ascend C 头文件树是 `$CANN_HOME/x86_64-linux/asc/`; `compiler/tikcpp` 下那棵不是实际用的, 查 API 是否支持要看前者
+- 链接 CANN 的 host 侧 so 无法 musl 静态化 (必须动态链接 CANN 的 glibc so); 跨机分发用系统 gcc 编译 + RPATH 指向 CANN lib64

@@ -54,12 +54,14 @@ export BUILD_DIR="$PWD/demos/build"
 - [只有驱动时的用户态编译环境安装](docs/USER-SPACE-INSTALL.md)
 - [宿主机运维清单: 重启/新卡接入的权限与 ECC 操作](docs/HOST-OPS.md)
 - [详细使用说明、关键实现和注意事项](docs/CPP-DEVELOPMENT-GUIDE.md)
+- [310P 性能特性与陷阱实测: 算力/带宽/延迟/mmad/ISA 静默坑/多卡](docs/310P-PERFORMANCE.md)
 - [最终双 Device 运行记录](logs/run-final-both-devices.log)
 - [第三方样例来源与许可说明](THIRD_PARTY_NOTICES.md)
 
 ## 实际项目
 
 - [qwen3.8_27b_reference](https://github.com/jtc1246/qwen3.8_27b_reference)：基于本仓库环境与用法的完整实际项目，Qwen3.8-27B 在 310P 上的从零推理实现（W4A8、cube attention、双芯张量并行），实现说明见其 [docs/npu_impl.md](https://github.com/jtc1246/qwen3.8_27b_reference/blob/main/docs/npu_impl.md)。
+- [glm5.3-mixed](https://github.com/jtc1246/glm5.3-mixed)：GLM-5.3 (753B MoE) 的 GPU + 4x Atlas 300I Duo (8 芯) 混合推理，路由专家 W4A8 八芯张量并行、1M 上下文；本文档第 6.5 节的多卡实测即来自该环境。
 
 ## 官方资源
 
