@@ -17,6 +17,8 @@ LD_LIBRARY_PATH=/usr/local/Ascend/driver/lib64/driver:/usr/local/Ascend/driver/l
 
 宿主机每次重启, udev 会按默认权限重建 /dev 设备节点, 对 sysfs 文件的 chmod 也会复位, 以下操作全部要重做。
 
+1.1~1.3 已写成脚本 [scripts/host_boot_setup.sh](../scripts/host_boot_setup.sh) (宿主机 root 运行, 非 root 自动 sudo; 自动找全部 Atlas 卡的 resource4, 最后做验证, 有失败项时返回非零)。
+
 ### 1.1 NPU 设备节点权限 (必须)
 
 ```bash

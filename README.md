@@ -52,7 +52,7 @@ export BUILD_DIR="$PWD/demos/build"
 ## 文档
 
 - [只有驱动时的用户态编译环境安装](docs/USER-SPACE-INSTALL.md)
-- [宿主机运维清单: 重启/新卡接入的权限与 ECC 操作](docs/HOST-OPS.md)
+- [宿主机运维清单: 重启/新卡接入的权限与 ECC 操作](docs/HOST-OPS.md) (每次重启后的权限设置可直接运行 `scripts/host_boot_setup.sh`)
 - [详细使用说明、关键实现和注意事项](docs/CPP-DEVELOPMENT-GUIDE.md)
 - [310P 性能特性与陷阱实测: 算力/带宽/延迟/mmad/ISA 静默坑/多卡](docs/310P-PERFORMANCE.md)
 - [最终双 Device 运行记录](logs/run-final-both-devices.log)

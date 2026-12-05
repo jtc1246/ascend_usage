@@ -56,6 +56,7 @@ ascend_usage/
 │   └── ascendc_add_demo.cpp
 ├── build_demos.sh
 ├── run_demos.sh
+├── scripts/      # CANN 下载/安装、CMake venv、环境检查、宿主机重启后权限设置
 ├── docs/
 ├── logs/
 └── licenses/

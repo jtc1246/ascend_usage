@@ -2,7 +2,7 @@
 
 对 Atlas 300I Duo (双 310P3) 的算力、带宽、延迟、指令吞吐等硬件特性的实测记录。除标注"标称"外均为本机实测 (驱动 26.1.1, CANN 9.0.0, 2026-11 ~ 12)。时钟按 1.08GHz 折算周期数。部分结论来自大模型推理工程开发期的内嵌实测, 无独立测试台, 以文字结论为准。
 
-测试代码在本机 (未入库): `/root/local_llm/npu_test/bandwidth` (带宽)、`/root/local_llm/tests/npu_vlat` (指令吞吐/延迟/启动开销)、`/root/local_llm/tests/npu_cube` (mmad 布局)、`/root/local_llm/tests/npu_l2` (片上缓存)、`/root/local_llm/tests/npu_api` (API 行为)、`/root/local_llm/tests/npu_p2p` (双芯互联/host 传输)、`/root/local_llm/tests/npu_sync` (同步原语延迟)、`/root/local_llm/tests/npu_doorbell` (GM 标志位 doorbell / host 内存映射探测)、`/root/local_llm/tests/npu_bar` (PCIe BAR 窗口探测与 GM 扫描)、`/root/local_llm/tests/npu_bar_db` (全 BAR MMIO doorbell)。
+测试代码未入库, 下文用实验目录名指代出处: `npu_test/bandwidth` (带宽)、`tests/npu_vlat` (指令吞吐/延迟/启动开销)、`tests/npu_cube` (mmad 布局)、`tests/npu_l2` (片上缓存)、`tests/npu_api` (API 行为)、`tests/npu_p2p` (双芯互联/host 传输)、`tests/npu_sync` (同步原语延迟)、`tests/npu_doorbell` (GM 标志位 doorbell / host 内存映射探测)、`tests/npu_bar` (PCIe BAR 窗口探测与 GM 扫描)、`tests/npu_bar_db` (全 BAR MMIO doorbell)。其中多数结论已在 [qwen3.8_27b_reference](https://github.com/jtc1246/qwen3.8_27b_reference) 的 NPU 实现 (qwen_npu/) 中实际使用, 可作为可运行的参考。
 
 ## 1. 基本结构
 
