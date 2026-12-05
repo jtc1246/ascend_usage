@@ -18,7 +18,7 @@
 
 ## 2. 环境准备
 
-如果当前机器只有驱动，先按[纯 C++ 用户态编译环境安装](USER-SPACE-INSTALL.md)准备 CANN、310P ops、Ascend C 编译器和 CMake。
+如果当前机器只有驱动，先按纯 C++ 用户态编译环境安装 ([USER-SPACE-INSTALL.md](USER-SPACE-INSTALL.md))准备 CANN、310P ops、Ascend C 编译器和 CMake。
 
 需要：
 
@@ -37,9 +37,9 @@
 
 官方下载入口：
 
-- [固件与驱动](https://www.hiascend.com/hardware/firmware-drivers)
-- [CANN 文档中心](https://www.hiascend.com/document)
-- [CANN 9.0.0 社区版文档](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/900/index/index.html)
+- 固件与驱动: [www.hiascend.com/hardware/firmware-drivers](https://www.hiascend.com/hardware/firmware-drivers)
+- CANN 文档中心: [www.hiascend.com/document](https://www.hiascend.com/document)
+- CANN 9.0.0 社区版文档: [www.hiascend.com/document/detail/zh/CANNCommunityEdition/900/index/index.html](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/900/index/index.html)
 
 ## 3. 构建与运行
 
@@ -90,7 +90,7 @@ export BUILD_DIR="$PWD/demos/build"
 
 ## 4. AscendCL：设备、内存与异步拷贝
 
-源码：[acl_memory_demo.cpp](../demos/acl_memory_demo.cpp)
+源码：[../demos/acl_memory_demo.cpp](../demos/acl_memory_demo.cpp)
 
 基本生命周期：
 
@@ -117,7 +117,7 @@ aclInit
 
 ## 5. ACLNN：FP16 MatMul
 
-源码：[acl_gemm_demo.cpp](../demos/acl_gemm_demo.cpp)
+源码：[../demos/acl_gemm_demo.cpp](../demos/acl_gemm_demo.cpp)
 
 示例使用 32×32 矩阵，A 为已知 FP16 数据，B 为单位矩阵，因此 C 必须等于 A。
 
@@ -152,8 +152,8 @@ ${CANN_HOME}/x86_64-linux/include/aclnn/acl_meta.h
 
 ## 6. Ascend C：自定义向量加法
 
-Kernel：[ascendc_add_kernel.cpp](../demos/ascendc_add_kernel.cpp)
-Host：[ascendc_add_demo.cpp](../demos/ascendc_add_demo.cpp)
+Kernel：[../demos/ascendc_add_kernel.cpp](../demos/ascendc_add_kernel.cpp)
+Host：[../demos/ascendc_add_demo.cpp](../demos/ascendc_add_demo.cpp)
 
 Kernel 使用固定的 8 个 Block，每个 Block 分 Tile 处理 FP16 数据：
 
@@ -182,7 +182,7 @@ include(/path/to/ascendc_kernel_cmake/ascendc.cmake)
 ascendc_library(ascendc_add_kernel STATIC ascendc_add_kernel.cpp)
 ```
 
-仓库中的 [CMakeLists.txt](../demos/CMakeLists.txt) 会依次查找几种常见 CANN 安装布局。Ascend C 构建不是单纯调用 g++，还包括预处理、Device 编译、Kernel 打包、Host Stub 生成和最终链接。
+仓库中的 [../demos/CMakeLists.txt](../demos/CMakeLists.txt) 会依次查找几种常见 CANN 安装布局。Ascend C 构建不是单纯调用 g++，还包括预处理、Device 编译、Kernel 打包、Host Stub 生成和最终链接。
 
 ## 7. 常见问题
 
@@ -208,9 +208,9 @@ MatchOpModel ... opName = GEMM fail from static map or dynamic map
 
 相关记录：
 
-- [旧 CBLAS 32×32 失败](../logs/gemm-32x32-device0.log)
-- [Device 标量参数仍失败](../logs/gemm-device-scalars-device0.log)
-- [ACLNN 成功](../logs/aclnn-matmul-device0.log)
+- 旧 CBLAS 32×32 失败: [../logs/gemm-32x32-device0.log](../logs/gemm-32x32-device0.log)
+- Device 标量参数仍失败: [../logs/gemm-device-scalars-device0.log](../logs/gemm-device-scalars-device0.log)
+- ACLNN 成功: [../logs/aclnn-matmul-device0.log](../logs/aclnn-matmul-device0.log)
 
 ### 7.3 官网文档直接下载得到 WAF 页面
 
@@ -228,9 +228,9 @@ MatchOpModel ... opName = GEMM fail from static map or dynamic map
 
 示例入口：
 
-- [新版 CANN Samples](https://gitcode.com/cann/cann-samples)
-- [归档 Ascend Samples](https://gitee.com/ascend/samples)
-- [归档 Ascend C Add 参考](https://gitee.com/ascend/samples/tree/master/operator/ascendc/0_introduction/3_add_kernellaunch/AddKernelInvocationAcl)
+- 新版 CANN Samples: [gitcode.com/cann/cann-samples](https://gitcode.com/cann/cann-samples)
+- 归档 Ascend Samples: [gitee.com/ascend/samples](https://gitee.com/ascend/samples)
+- 归档 Ascend C Add 参考: [gitee.com/ascend/samples/tree/master/operator/ascendc/0_introduction/3_add_kernellaunch/AddKernelInvocationAcl](https://gitee.com/ascend/samples/tree/master/operator/ascendc/0_introduction/3_add_kernellaunch/AddKernelInvocationAcl)
 
 ## 8. 实施建议
 
@@ -244,10 +244,10 @@ MatchOpModel ... opName = GEMM fail from static map or dynamic map
 
 ## 9. 验证记录
 
-- [干净构建](../logs/build-clean-verified.log)
-- [双 Device 最终运行](../logs/run-final-both-devices.log)
-- [独立仓库版本构建](../logs/standalone-build.log)
-- [独立仓库版本运行](../logs/standalone-run.log)
+- 干净构建: [../logs/build-clean-verified.log](../logs/build-clean-verified.log)
+- 双 Device 最终运行: [../logs/run-final-both-devices.log](../logs/run-final-both-devices.log)
+- 独立仓库版本构建: [../logs/standalone-build.log](../logs/standalone-build.log)
+- 独立仓库版本运行: [../logs/standalone-run.log](../logs/standalone-run.log)
 
 成功输出的格式为：
 

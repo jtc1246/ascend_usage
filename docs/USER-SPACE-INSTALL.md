@@ -53,13 +53,13 @@ CANN 9.0.0 的本次实测磁盘占用：
 ./scripts/download_cann_9.0.0_x86_64.sh /path/to/new-cann-packages
 ```
 
-脚本只向该目录写入两个包，拒绝使用非空目录，并在下载后执行 SHA-256 校验。校验清单为 [cann-9.0.0-x86_64.sha256](../scripts/cann-9.0.0-x86_64.sha256)。
+脚本只向该目录写入两个包，拒绝使用非空目录，并在下载后执行 SHA-256 校验。校验清单为 [../scripts/cann-9.0.0-x86_64.sha256](../scripts/cann-9.0.0-x86_64.sha256)。
 
 也可以从官方页面手动选择对应版本，不要仅根据文件名推断兼容性：
 
-- [CANN 下载入口](https://www.hiascend.com/cann/download)
-- [CANN 9.0.0 社区版文档](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/900/index/index.html)
-- [固件与驱动配套入口](https://www.hiascend.com/hardware/firmware-drivers)
+- CANN 下载入口: [www.hiascend.com/cann/download](https://www.hiascend.com/cann/download)
+- CANN 9.0.0 社区版文档: [www.hiascend.com/document/detail/zh/CANNCommunityEdition/900/index/index.html](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/900/index/index.html)
+- 固件与驱动配套入口: [www.hiascend.com/hardware/firmware-drivers](https://www.hiascend.com/hardware/firmware-drivers)
 
 ## 4. 普通用户隔离安装 CANN
 
@@ -136,8 +136,8 @@ export CANN_HOME="$HOME/opt/ascend-cann-9.0.0/cann-9.0.0"
 
 ## 8. 本次实际安装记录
 
-- [Toolkit 完整用户态安装](../logs/cann-full-local-install.log)
-- [310P ops 安装到同一前缀](../logs/cann-310p-ops-local-install.log)
-- [实际安装包 SHA-256](../logs/cann-package-sha256.txt)
-- [安装后独立仓库构建](../logs/standalone-build.log)
-- [安装后双 Device 运行](../logs/standalone-run.log)
+- Toolkit 完整用户态安装: [../logs/cann-full-local-install.log](../logs/cann-full-local-install.log)
+- 310P ops 安装到同一前缀: [../logs/cann-310p-ops-local-install.log](../logs/cann-310p-ops-local-install.log)
+- 实际安装包 SHA-256: [../logs/cann-package-sha256.txt](../logs/cann-package-sha256.txt)
+- 安装后独立仓库构建: [../logs/standalone-build.log](../logs/standalone-build.log)
+- 安装后双 Device 运行: [../logs/standalone-run.log](../logs/standalone-run.log)

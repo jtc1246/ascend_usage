@@ -22,7 +22,7 @@ Atlas 300I Duo / Ascend 310P3 的纯 C++ 使用示例。包含 AscendCL 运行�
 
 默认 CANN 路径为 `/usr/local/Ascend/ascend-toolkit/latest`。自定义或隔离安装时，通过 `CANN_HOME` 指定包含 `set_env.sh` 的目录。
 
-**如果机器目前只有驱动**，先阅读[纯 C++ 用户态编译环境安装](docs/USER-SPACE-INSTALL.md)。其中包含 CANN/310P ops 下载、SHA-256 校验、普通用户隔离安装、CMake venv 和环境检查脚本。
+**如果机器目前只有驱动**，先阅读纯 C++ 用户态编译环境安装 ([docs/USER-SPACE-INSTALL.md](docs/USER-SPACE-INSTALL.md))。其中包含 CANN/310P ops 下载、SHA-256 校验、普通用户隔离安装、CMake venv 和环境检查脚本。
 
 ## 构建和运行
 
@@ -51,21 +51,21 @@ export BUILD_DIR="$PWD/demos/build"
 
 ## 文档
 
-- [只有驱动时的用户态编译环境安装](docs/USER-SPACE-INSTALL.md)
-- [宿主机运维清单: 重启/新卡接入的权限与 ECC 操作](docs/HOST-OPS.md) (每次重启后的权限设置可直接运行 `scripts/host_boot_setup.sh`)
-- [详细使用说明、关键实现和注意事项](docs/CPP-DEVELOPMENT-GUIDE.md)
-- [310P 性能特性与陷阱实测: 算力/带宽/延迟/mmad/ISA 静默坑/多卡](docs/310P-PERFORMANCE.md)
-- [最终双 Device 运行记录](logs/run-final-both-devices.log)
-- [第三方样例来源与许可说明](THIRD_PARTY_NOTICES.md)
+- 只有驱动时的用户态编译环境安装: [docs/USER-SPACE-INSTALL.md](docs/USER-SPACE-INSTALL.md)
+- 宿主机运维清单: 重启/新卡接入的权限与 ECC 操作: [docs/HOST-OPS.md](docs/HOST-OPS.md) (每次重启后的权限设置可直接运行 [scripts/host_boot_setup.sh](scripts/host_boot_setup.sh))
+- 详细使用说明、关键实现和注意事项: [docs/CPP-DEVELOPMENT-GUIDE.md](docs/CPP-DEVELOPMENT-GUIDE.md)
+- 310P 性能特性与陷阱实测 (算力/带宽/延迟/mmad/ISA 静默坑/多卡): [docs/310P-PERFORMANCE.md](docs/310P-PERFORMANCE.md)
+- 最终双 Device 运行记录: [logs/run-final-both-devices.log](logs/run-final-both-devices.log)
+- 第三方样例来源与许可说明: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 
 ## 实际项目
 
-- [qwen3.8_27b_reference](https://github.com/jtc1246/qwen3.8_27b_reference)：基于本仓库环境与用法的完整实际项目，Qwen3.8-27B 在 310P 上的从零推理实现（W4A8、cube attention、双芯张量并行），实现说明见其 [docs/npu_impl.md](https://github.com/jtc1246/qwen3.8_27b_reference/blob/main/docs/npu_impl.md)。
+- [qwen3.8_27b_reference](https://github.com/jtc1246/qwen3.8_27b_reference)：基于本仓库环境与用法的完整实际项目，Qwen3.8-27B 在 310P 上的从零推理实现（W4A8、cube attention、双芯张量并行），实现说明见其 [qwen3.8_27b_reference/blob/main/docs/npu_impl.md](https://github.com/jtc1246/qwen3.8_27b_reference/blob/main/docs/npu_impl.md)。
 - [glm5.3-mixed](https://github.com/jtc1246/glm5.3-mixed)：GLM-5.3 (753B MoE) 的 GPU + 4x Atlas 300I Duo (8 芯) 混合推理，路由专家 W4A8 八芯张量并行、1M 上下文。
 
 ## 官方资源
 
-- [CANN 文档中心](https://www.hiascend.com/document)
-- [CANN Samples](https://gitcode.com/cann/cann-samples)
-- [归档 Ascend Samples](https://gitee.com/ascend/samples)
-- [固件与驱动](https://www.hiascend.com/hardware/firmware-drivers)
+- CANN 文档中心: [www.hiascend.com/document](https://www.hiascend.com/document)
+- CANN Samples: [gitcode.com/cann/cann-samples](https://gitcode.com/cann/cann-samples)
+- 归档 Ascend Samples: [gitee.com/ascend/samples](https://gitee.com/ascend/samples)
+- 固件与驱动: [www.hiascend.com/hardware/firmware-drivers](https://www.hiascend.com/hardware/firmware-drivers)

@@ -4,7 +4,7 @@
 
 `demos/ascendc_add_kernel.cpp` is derived from the Ascend C Add sample in Huawei's archived Ascend Samples repository:
 
-- Source: <https://gitee.com/ascend/samples>
+- Source: [gitee.com/ascend/samples](https://gitee.com/ascend/samples)
 - Original path: `operator/ascendc/0_introduction/3_add_kernellaunch/AddKernelInvocationAcl/add_custom.cpp`
 - Original copyright: Copyright (C) 2024 Huawei Technologies Co., Ltd. All rights reserved.
 - Modifications: standalone CANN 9 build integration, fixed-shape demonstration, and self-generated Host-side test data.
