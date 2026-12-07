@@ -119,6 +119,8 @@ fp32 乘加折算全片峰值仅 **~0.55 TFLOPS** (与 cube 差 128 倍)。各�
 - L0C 可划多个分区独立 init/累加共存, 跨很多条其他 mmad 后再 accumulate 同一分区也可靠
 - fractal 布局当累加器时, 清零范围必须覆盖占用的**全部 fractal 段** (段数 × 256 元素), 不是"有效行数 × 行宽" — 有效行散布在所有段里, 漏清的段是脏数据直接进结果
 - GM 原子累加可用: `SetAtomicAdd<float>()` 包住 MTE3 DataCopy 即逐元素 f32 原子加, 与普通写出基本同价 — 实测把原子散射写改成紧凑顺序写几乎不省时间, 小块写出的固定成本在 DMA 描述符数量 (行数 × 列块数), 不在原子性或地址离散度
+- 小块 GM 写的成本进一步到 **burst 级**: 同样 1KB 载荷, 一条 16 burst × 64B 的 DataCopy ≈ 183ns, 改成单 burst 1KB ≈ 111ns (每 burst ~5-10ns) — 源在 UB 里先转成行连续再写出, 比源跨步直接写划算; 1KB 粒度的散射原子 f32 累加 ≈ 111ns/条 (有效载荷 ~9GB/s, RMW 读改写翻倍后 ~18GB/s), 这是原子散射的吞吐地板
+- **SetAtomicAdd 可以长段常开**: 原子模式只作用于 MTE3 写 GM, 其间夹杂的 UB→L1 (`copy_ubuf_to_cbuf`, 同为 MTE3) 不受影响 (输出逐位实证) — 不必在每段散射写前后反复 SetAtomicAdd/SetAtomicNone (每次切换前还得排空 MTE3)
 
 ## 8. ISA 与运行时的坑 (会静默出错)
 
@@ -129,7 +131,7 @@ fp32 乘加折算全片峰值仅 **~0.55 TFLOPS** (与 cube 差 128 倍)。各�
 5. 未初始化 UB 可能是 inf/NaN 位型, 固定 repeat 扫到的 padding 区必须清零
 6. aicore 函数里 float 与无符号整数标量直接互转编译报错, 经 int64 中转
 7. **Level-0 API 的 mask 参数传单个 uint64 是 counter 模式** (每 repeat 处理的元素个数), 不是位掩码: 传 0xFFFF 意为 65535 个 → 被钳成整 repeat; 要位掩码必须 `SetVectorMask<T>(hi, lo)` + isSetMask=false (或传 uint64[2])。症状极具迷惑性: masked 写变整 repeat 写、相互踩踏、最后一个 repeat 越界写坏相邻 UB 缓冲
-8. **Brcb 与 V 管线的依赖完全不保序, 前后都必须 PipeBarrier\<PIPE_ALL\> (PIPE_V 不够)**: 第 5 节"同 V 管线保序"对 Brcb 不成立, Brcb 读前序 V 写 / 后续 V 读 Brcb 输出都会撞旧值。症状: 低概率恰好 8 行一组 (= Brcb 一个 repeat) 用旧广播值, 位置随机, 源与 Brcb 相隔远时窗口极小可长期潜伏; 定位靠"坏行 8 行对齐"特征
+8. **Brcb 与 V 管线的依赖完全不保序, 前后都必须 PipeBarrier\<PIPE_ALL\> (PIPE_V 不够)**: 第 5 节"同 V 管线保序"对 Brcb 不成立, Brcb 读前序 V 写 / 后续 V 读 Brcb 输出都会撞旧值。症状: 低概率恰好 8 行一组 (= Brcb 一个 repeat) 用旧广播值, 位置随机, 源与 Brcb 相隔远时窗口极小可长期潜伏; 定位靠"坏行 8 行对齐"特征。补充 (2026-12): 这个"潜伏窗口"会被 **V 队列积压**放大 — 源写与 Brcb 之间隔几十条 V 指令, 在队列排空的代码里长期无恙, 一旦去掉调用间的 PIPE_ALL 围栏让 V 队列带着积压进入下一段, Brcb 就可能抢跑到远早于它的源写之前; 且是否触发取决于编译产物的指令时序 — **同一逻辑, 一个 build 确定性出错、重排后的另一个 build 多次全过**。"跨 build 结果不同"这一症状除了第 5 节的同步 memcpy WAR, 也可能是这类独立引擎 (Brcb, 疑含 Gather) 乱序; 回归竞态类改动必须同一 build 多次重复 + 换 build 复测
 9. **向量单元会把 fp16 次正规数 flush 成 0** (如 scale 预除后掉入 2^-24~2^-15 区间的值); 需要小 fp16 常量时在 f32 域派生, 或在 host 侧把次正规钳 0 保持两端一致
 10. f32 Exp 对大正数溢出产生垃圾且 **垃圾 ×0 不保证得 0** (做 mask 乘之前要先 Mins 钳住); Ln(0) = -inf 会让后续差值变 NaN (前面先 Maxs(1e-30))。这类"数学上该是 0 的部分"只在真实数据分布下触发, 随机测试难覆盖
 11. **GM 标量自旋轮询必须 `__gm__ volatile` 指针读 + 每次读前 dcci** (`DataCacheCleanAndInvalid<T, CacheLine::SINGLE_CACHE_LINE>`, m200 用 2 参数版): 非 volatile 的 `GlobalTensor::GetValue` 轮询会被编译器把读提升出循环 (dcci intrinsic 不带 memory clobber), 加了 dcci 也永久卡死; 有 volatile 但无 dcci 则首轮冷 cache 侥幸通过、第二轮起一直读缓存旧值。写标志位同样要在写后 dcci 才对 host 可见
