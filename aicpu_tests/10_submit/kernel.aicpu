@@ -1,0 +1,7 @@
+#include "aicpu_api.h"
+#include "args.h"
+
+__global__ __aicpu__ uint32_t nop_kernel(NopArgs args) {
+    __atomic_fetch_add(args.counter, 1ull, __ATOMIC_RELAXED);
+    return 0;
+}

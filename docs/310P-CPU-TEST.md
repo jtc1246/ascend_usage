@@ -41,6 +41,20 @@ CANN 9.0 的新 ASC 框架 (非传统 CpuKernel 自定义算子包那条路), �
 - 用户 kernel 跑在独立的 `aicpu_custom_scheduler` 进程 (与内置 AICPU 算子的主调度进程隔离), 看门狗杀的也是这个进程 (见下)
 - 纯标量吞吐校准: xorshift64 依赖链 6 周期/轮, 符合 1.9GHz 标量核预期
 
+任务提交开销 (空 kernel 只做一次原子计数, FAST_LAUNCH|FAST_SYNC 流, aicpu_tests/10):
+
+| 提交模式 | 平均/任务 | 吞吐 |
+|---|---|---|
+| 单流, 提交一个阻塞等一个 | **43.2 µs** | 23k 任务/秒 |
+| 单线程 7 流滑动窗口 (在飞≤7) | 14.7 µs | 68k 任务/秒 |
+| 7 线程各自"提交+阻塞等" (在飞=7) | 15.1 µs | 66k 任务/秒 |
+| 单线程单流异步狂发 (设备计数器限池, cap=1000/100 无差别) | 20.1 µs | 50k 任务/秒 |
+| 7 线程 7 流异步狂发 (cap=1000/线程) | **7.3 µs** | **137k 任务/秒** |
+
+- [launch+等完成] 往返 43µs, 比 AI Core kernel 的 26µs ([310P-PERFORMANCE.md](310P-PERFORMANCE.md) 第 5 节) 贵 ~17µs (要经 cust 进程的 worker 线程执行)
+- host 侧纯 launch 调用本身只要 **2.4 µs** (队列不满时); 单流异步的 20µs/任务是设备侧单流派发的串行瓶颈, launch 调用在队列顶满后会阻塞成同速 (cap=1000 时实测 launch 调用变 20µs/次, 就是被内部队列深度顶住)
+- 多流可以摊薄设备侧派发: 7 流窗口 15µs, 7 流深队列 7.3µs — 要吞吐就多流 + 异步, 要延迟就预下发常驻任务走 GM 标志位 (1.7µs 往返, 见第 7 节), 别用任务提交当高频通道
+
 ## 5. ~28 秒任务看门狗 (核心限制, aicpu_tests/03)
 
 单个 AICPU 任务执行 **~28 秒**后, 设备侧 `aicpu_custom_scheduler` 的监控线程 (`aicpusd_monitor.cpp HandleTaskTimeout`) 会请求 tsdaemon **把整个 cust 调度进程杀掉**。计时、判定、击杀全部发生在卡上, 与宿主机无关。
@@ -118,5 +132,6 @@ GM 标志位 ping-pong 实测 (双方都是裸 load/store 轮询):
 | [aicpu_tests/07_host_comm](../aicpu_tests/07_host_comm) | host ↔ AICPU 通信 (memcpy 路 + BAR MMIO 纯内存路) |
 | [aicpu_tests/08_bandwidth](../aicpu_tests/08_bandwidth) | AICPU 读写显存带宽 (朴素/NEON+预取/多任务并行) |
 | [aicpu_tests/09_clock](../aicpu_tests/09_clock) | 取时间速率 (clock_gettime/gettimeofday vDSO, cntvct_el0 直读) |
+| [aicpu_tests/10_submit](../aicpu_tests/10_submit) | 任务提交开销 5 种模式 (串行阻塞/7 流窗口/7 线程串行/单流狂发限池/7 线程狂发) |
 
 运行方式 (每个目录相同): `CANN_HOME` 指向新布局 CANN (默认 `/usr/local/Ascend/cann`), 可选 `CMAKE_BIN` 指定 cmake, 然后 `./compile.sh && ./run.sh`。各目录的 `run*.log` 是本次实测的原始输出。
