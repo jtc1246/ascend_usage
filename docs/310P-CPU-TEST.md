@@ -152,7 +152,38 @@ GM 标志位 ping-pong 实测 (双方都是裸 load/store 轮询):
 - **两颗芯的任务跑在两个独立的 cust 进程里** (pid 不同), 且沙箱堵死了所有进程间共享通道: shm_open 失败、全文件系统只读 (/dev/shm /tmp /var/tmp /run 都建不了文件)、SysV shmget 失败 — **纯 AICPU 的跨芯桥 (A↔共享内存↔B) 不可行**
 - 跨芯 core↔core 同步的实用通道是 **host 用 BAR MMIO 当中继**: core0 写本芯 GM 标志 → host BAR 轮询读到 → BAR 写入芯 1 GM → core1 (dcci 轮询) 应答原路返回, 实测 **端到端往返 4.1 µs** (单程 ~2µs; 对照纯 memcpy 中转的小包往返 ~19µs)。AICPU 在这条链路上帮不上忙
 
-## 10. 工具链坑
+## 10. 单核算力与缓存层级 (aicpu_tests/14, 对照 EPYC 9115)
+
+同一份 -O2 C++ 代码两侧各跑一遍 (AICPU = TaiShan V200M @1.9GHz; 对照 host 单核 = EPYC 9115, 睿频 ~4.1GHz), 校验值逐位核对:
+
+| 负载 | AICPU ms | EPYC ms | EPYC 快 |
+|---|---|---|---|
+| 整数依赖链 xorshift 2e8 | 632 | 290 | 2.18x |
+| 分支密集 collatz | 39.8 | 18.1 | 2.20x |
+| std::sort 1M u32 | 111 | 58 | 1.90x |
+| FNV-1a 哈希 256MB (L1 常驻) | 691 | 253 | 2.73x |
+| 递归 fib(35) | 53 | 19 | 2.78x |
+| FP double 依赖链 2e8 | 422 | 290 | 1.45x |
+| FP 8 路独立乘加 2e8 | 60 | 36 | 1.64x |
+| libm sin/cos 2e6 | 77 | 33 | 2.33x |
+| 矩阵乘 64³×200 (可向量化) | 50 | 13 | 3.85x |
+
+- **单核 ≈ EPYC 9115 单核的 40~50%**, 大部分项的差距就是频率比 (4.1/1.9 ≈ 2.16): 标量 IPC 与 Zen5 同量级, 远好于 "cortex-a55 编译目标"给人的预期; 吃亏最多的是可向量化负载 (SIMD 宽度) 和纯字节流
+- FP 依赖链两侧校验不等: aarch64 侧融合成 fmadd (单次舍入), x86 侧 mul+add 分开舍入 — 跨平台浮点逐位对齐时注意 FMA 收缩差异 (`-ffp-contract`)
+
+缓存层级 (指针追逐, 随机环, ns/跳; sysfs 只报了 L1 D/I 私有 + 一个 "0-15 共享"的 L2 且无 size, 以实测为准):
+
+| 工作集 | AICPU | EPYC | | 工作集 | AICPU | EPYC |
+|---|---|---|---|---|---|---|
+| ≤64KB | 2.7 (≈5 周期) | 1.2 | | 1MB | 26 | 5.3 |
+| 96~384KB | 4.0~7.8 | 2.5~3.4 | | 2~4MB | 35~59 | 9~11 |
+| 512~768KB | 13~21 | 3.9~4.7 | | 8~32MB | 114~158 | 12~16 |
+| | | | | 64MB | **182 (DRAM)** | 71 (DRAM) |
+
+- 解读: **L1d = 64KB @ ~2.7ns**; L2 (私有) 容量 ~384-512KB、延迟 ~4-8ns; 512KB 以上进入片上系统缓存, 1-4MB 区间 26-59ns, 8MB 以上基本打穿; **DRAM 随机延迟 ~180ns** (EPYC 71ns)。AI Core 侧测到的 ≥16MB 共享缓存 (310P-PERFORMANCE 第 3 节) 对 CPU 随机访问的有效容量明显更小 (~4MB 量级)
+- 单核顺序读带宽: L1 35 GB/s, L2 ~25, 1MB 14, DRAM ~7 GB/s (EPYC 对应 65/65/65/49)
+
+## 11. 工具链坑
 
 1. **非 kernel 函数里写 `delete` 会让 bisheng 直接段错误** (clang 插件 bug); 用 static 存储或放 kernel 函数内绕开
 2. `.aicpu` 是双 pass 编译 (host + device), `#include <arm_neon.h>` 必须用 `#if defined(__aarch64__) && defined(__ARM_NEON)` 守护, 否则 host pass 报 soft-float ABI 错
@@ -162,7 +193,7 @@ GM 标志位 ping-pong 实测 (双方都是裸 load/store 轮询):
 6. **-O2 会把 malloc+free 成对调用、写给死缓冲的 memset 整段消除** (最初内存测试全测出 0): 所有分配/触碰路径必须加逃逸屏障 `asm volatile("" :: "r"(p) : "memory")`, 或让数据真正流出到 out
 7. **`AscendC::printf` 的 `%s` 会把整行静默吞掉** (只支持数值类格式): 字符串内容要写进 GM 缓冲由 host 打印
 
-## 11. 测试代码索引
+## 12. 测试代码索引
 
 | 目录 | 内容 |
 |---|---|
@@ -179,5 +210,6 @@ GM 标志位 ping-pong 实测 (双方都是裸 load/store 轮询):
 | [aicpu_tests/11_memory](../aicpu_tests/11_memory) | AICPU 侧内存: 1:1 验证 / GM 占满场景 / malloc 速度 / 缺页 / overcommit / 并发分配 |
 | [aicpu_tests/12_crossdie](../aicpu_tests/12_crossdie) | NUMA 拓扑 / 跨芯内存 (spill 落点+远端带宽) / 跨芯 GM 指针挂死复现 / SIGSEGV 捕获 |
 | [aicpu_tests/13_bridge](../aicpu_tests/13_bridge) | 远端页迁回验证 / cust 进程隔离与共享通道探测 (全禁) / core↔core 跨芯 host-BAR 中继 4.1µs |
+| [aicpu_tests/14_cpubench](../aicpu_tests/14_cpubench) | 单核纯算力 9 项 vs EPYC 9115 / 指针追逐缓存层级 / 分级读带宽 |
 
 运行方式 (每个目录相同): `CANN_HOME` 指向新布局 CANN (默认 `/usr/local/Ascend/cann`), 可选 `CMAKE_BIN` 指定 cmake, 然后 `./compile.sh && ./run.sh`。各目录的 `run*.log` 是本次实测的原始输出。

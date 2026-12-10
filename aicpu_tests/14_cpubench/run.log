@@ -1,0 +1,54 @@
+== 纯算力对比 (单核, 同一份 -O2 代码) ==
+项目                   AICPU ms    EPYC ms 倍数 校验
+整数依赖链 xorshift     632.4     290.5  2.18x ✅
+分支密集 collatz        39.8      18.1  2.20x ✅
+std::sort 1M u32           111.1      58.4  1.90x ✅
+FNV-1a 哈希 256MB        691.2     253.3  2.73x ✅
+递归 fib(35)              53.1      19.1  2.78x ✅
+FP 依赖链 2e8           421.6     290.3  1.45x ❌
+FP 8路吞吐 2e8           59.6      36.2  1.64x ✅
+libm sin/cos 2e6            76.6      32.9  2.33x ✅
+矩阵乘 64^3 x200         49.7      12.9  3.85x ✅
+== 设备侧 sysfs 缓存层级 (cpu1) ==
+index0 level=1 index0 type=Data index0 shared_cpu_list=1 
+index1 level=1 index1 type=Instruction index1 shared_cpu_list=1 
+index2 level=2 index2 type=Unified index2 shared_cpu_list=0-15 
+
+
+== host (EPYC) 缓存层级 (cpu0) ==
+index0 level=1 index0 type=Data index0 size=48K index0 shared_cpu_list=0,16 
+index1 level=1 index1 type=Instruction index1 size=32K index1 shared_cpu_list=0,16 
+index2 level=2 index2 type=Unified index2 size=1024K index2 shared_cpu_list=0,16 
+index3 level=3 index3 type=Unified index3 size=32768K index3 shared_cpu_list=0-7,16-23 
+== 指针追逐延迟 (随机环, ns/跳) ==
+ 工作集     AICPU ns      EPYC ns
+      4KB         2.66         0.00 
+      8KB         2.85         0.00 
+     16KB         2.76         0.00 
+     32KB         2.69         0.00 
+     48KB         2.92         0.00 
+     64KB         2.73         0.00 
+     96KB         4.03         0.00 
+    128KB         4.55         0.00 
+    192KB         5.95         0.00 
+    256KB         6.67         0.00 
+    384KB         7.78         0.00 
+    512KB        12.75         0.00 
+    768KB        20.62         0.00 
+   1024KB        26.37         0.00 
+   2048KB        35.26         0.00 
+   4096KB        54.15         0.00 
+   8192KB       113.68         0.00 
+  16384KB       142.47         0.00 
+  32768KB       158.63         0.00 
+  65536KB       176.42         0.00 
+== 分级读带宽 (u64 顺序读, GB/s) ==
+ 工作集   AICPU GB/s    EPYC GB/s
+     16KB        35.37        64.78 
+     64KB        35.64        65.88 
+    256KB        24.77        66.21 
+   1024KB        14.28        66.05 
+   4096KB        11.07        65.44 
+  16384KB         6.89        65.72 
+  65536KB         6.93        48.60 
+✅ 完成

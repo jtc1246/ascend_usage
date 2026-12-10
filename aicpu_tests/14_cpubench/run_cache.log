@@ -1,0 +1,43 @@
+== 设备侧 sysfs 缓存层级 (cpu1) ==
+index0 level=1 index0 type=Data index0 shared_cpu_list=1 
+index1 level=1 index1 type=Instruction index1 shared_cpu_list=1 
+index2 level=2 index2 type=Unified index2 shared_cpu_list=0-15 
+
+
+== host (EPYC) 缓存层级 (cpu0) ==
+index0 level=1 index0 type=Data index0 size=48K index0 shared_cpu_list=0,16 
+index1 level=1 index1 type=Instruction index1 size=32K index1 shared_cpu_list=0,16 
+index2 level=2 index2 type=Unified index2 size=1024K index2 shared_cpu_list=0,16 
+index3 level=3 index3 type=Unified index3 size=32768K index3 shared_cpu_list=0-7,16-23 
+== 指针追逐延迟 (随机环, ns/跳) ==
+ 工作集     AICPU ns      EPYC ns
+      4KB         2.65         1.21 
+      8KB         2.83         1.21 
+     16KB         2.75         1.21 
+     32KB         2.69         1.21 
+     48KB         2.77         1.24 
+     64KB         2.83         1.92 
+     96KB         4.02         2.52 
+    128KB         4.55         2.81 
+    192KB         5.96         3.10 
+    256KB         6.67         3.23 
+    384KB         7.80         3.38 
+    512KB        13.32         3.87 
+    768KB        20.68         4.68 
+   1024KB        26.34         5.32 
+   2048KB        35.24         8.69 
+   4096KB        59.27        10.55 
+   8192KB       113.57        11.76 
+  16384KB       143.10        12.10 
+  32768KB       158.01        15.74 
+  65536KB       182.19        71.15 
+== 分级读带宽 (u64 顺序读, GB/s) ==
+ 工作集   AICPU GB/s    EPYC GB/s
+     16KB        35.41        64.52 
+     64KB        35.61        65.64 
+    256KB        24.92        65.90 
+   1024KB        14.22        65.31 
+   4096KB        10.31        65.68 
+  16384KB         6.82        65.55 
+  65536KB         6.97        49.37 
+✅ 完成

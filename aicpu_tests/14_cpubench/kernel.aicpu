@@ -1,0 +1,74 @@
+#include "aicpu_api.h"
+#include "args.h"
+#include <ctime>
+#include <cstdio>
+#include "bench.h"
+
+static uint64_t now_ns() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
+}
+
+__global__ __aicpu__ uint32_t c_kernel(CArgs args) {
+    uint64_t* o = args.out;
+    if (args.mode == 0) {
+        uint64_t t;
+        t = now_ns(); o[1] = Bench::alu_chain(); o[0] = now_ns() - t;
+        t = now_ns(); o[3] = Bench::branches(); o[2] = now_ns() - t;
+        Bench::sort_prepare();
+        t = now_ns(); o[5] = Bench::sort_run(); o[4] = now_ns() - t;
+        t = now_ns(); o[7] = Bench::hash_fnv(); o[6] = now_ns() - t;
+        t = now_ns(); o[9] = Bench::fib(35); o[8] = now_ns() - t;
+        double d;
+        t = now_ns(); d = Bench::fp_chain(); o[10] = now_ns() - t; memcpy(&o[11], &d, 8);
+        t = now_ns(); d = Bench::fp_wide(); o[12] = now_ns() - t; memcpy(&o[13], &d, 8);
+        t = now_ns(); d = Bench::libm_run(); o[14] = now_ns() - t; memcpy(&o[15], &d, 8);
+        t = now_ns(); d = Bench::mm64(); o[16] = now_ns() - t; memcpy(&o[17], &d, 8);
+    }
+    if (args.mode == 1) {
+        uint64_t entries = args.size / 8;
+        uint64_t* buf = (uint64_t*)malloc(args.size);
+        B_ESCAPE(buf);
+        if (!buf) { o[0] = ~0ull; AscendC::DataStoreBarrier(); return 1; }
+        uint64_t hops = args.size <= (1 << 20) ? 10000000 : 3000000;
+        uint64_t sink = 0;
+        o[0] = Bench::chase(buf, entries, hops, &sink, now_ns);
+        o[1] = sink;
+        free(buf);
+    }
+    if (args.mode == 2) {
+        uint64_t* buf = (uint64_t*)malloc(args.size);
+        B_ESCAPE(buf);
+        if (!buf) { o[0] = ~0ull; AscendC::DataStoreBarrier(); return 1; }
+        uint64_t sink = 0;
+        o[0] = Bench::read_bw(buf, args.size / 8, 2ull << 30, &sink, now_ns);
+        o[1] = sink;
+        free(buf);
+    }
+    if (args.mode == 3) { // sysfs 缓存层级 (带进度标记, 防某文件挂死无从定位)
+        char* w = args.txt;
+        char* end = w + 8192 - 1;
+        for (int idx = 0; idx < 5; idx++) {
+            o[15] = idx + 1;
+            AscendC::DataStoreBarrier();
+            char path[96], line[64];
+            const char* items[4] = {"level", "type", "size", "shared_cpu_list"};
+            for (int it = 0; it < 4; it++) {
+                snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu1/cache/index%d/%s", idx, items[it]);
+                FILE* f = fopen(path, "r");
+                if (!f) continue;
+                if (fgets(line, sizeof(line), f)) {
+                    line[strcspn(line, "\n")] = 0;
+                    w += snprintf(w, end - w, "index%d %s=%s ", idx, items[it], line);
+                }
+                fclose(f);
+            }
+            w += snprintf(w, end - w, "\n");
+        }
+        *w = 0;
+        o[15] = 99;
+    }
+    AscendC::DataStoreBarrier();
+    return 0;
+}
