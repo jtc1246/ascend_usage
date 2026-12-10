@@ -30,7 +30,7 @@ CANN 9.0 的新 ASC 框架 (非传统 CpuKernel 自定义算子包那条路), �
 限制:
 
 - 文件读可用 (/proc、/sys 的 fopen/fgets 正常, 内存测试和 NUMA 测试都靠它); `sigaction` + `siglongjmp` 可用 (SIGSEGV 可捕获恢复)
-- **不能自建线程**: kernel 里 `pthread_create` 被 seccomp 拒绝 (EPERM, aicpu_tests/04), fork 同理不用想; `set_mempolicy`/`get_mempolicy` 同样被拦
+- **不能自建线程**: kernel 里 `pthread_create` 被 seccomp 拒绝 (EPERM, aicpu_tests/04), fork 同理不用想; `set_mempolicy`/`get_mempolicy` 同样被拦; shm_open、SysV shmget、创建任何文件 (/dev/shm /tmp 等全只读) 也全部不行 — 沙箱只留了"算 + 读系统文件 + 读写 GM/堆/栈"
 - 没有 blockIdx 之类的 API (`aicpu_api.h` 只有 printf / assert / DataStoreBarrier), 多实例用 GM 原子自增自行分工
 - malloc 的内存与 GM 同池 (见第 9 节), 余量 = 总池减去两芯已分配的 GM; 与 host 交换的大数据仍走入参 GM 指针
 
@@ -146,6 +146,12 @@ GM 标志位 ping-pong 实测 (双方都是裸 load/store 轮询):
 - ⚠️ **绝对不要在 AICPU 任务里解引用另一个 device 的 GM 指针** (aclrtMalloc 的 VA 是按 device 的地址空间): 不是 SIGSEGV 而是**总线级挂死** — 任务永久卡住, 28 秒后看门狗杀进程, 一切连坐 (实测复现 3 次, 其中一次是缓冲误分配在对方芯上的乌龙)。SIGSEGV 捕获机制对普通野指针 (如地址 16) 工作正常, 对这种挂死无效
 - `sigaction` + `sigsetjmp/siglongjmp` 在 kernel 里可用, 可以把野指针访问变成可恢复错误
 
+### 9.2 远端内存钉不住, 跨芯桥只能靠 host (aicpu_tests/13)
+
+- **"占满本地→分配→释放占位"借不长远端内存**: numa_balancing=1 (且 set_mempolicy 被禁), 本地腾出空间后内核自动把远端页迁回本地 (实测 2GB 溢到 node1 的 576MB 在释放占位并几轮触碰后全部回流, 读带宽恢复本地值)。反过来这是个好性质: 本地紧张时 malloc 自动借对面、宽松后自动搬回来, 全程不用管
+- **两颗芯的任务跑在两个独立的 cust 进程里** (pid 不同), 且沙箱堵死了所有进程间共享通道: shm_open 失败、全文件系统只读 (/dev/shm /tmp /var/tmp /run 都建不了文件)、SysV shmget 失败 — **纯 AICPU 的跨芯桥 (A↔共享内存↔B) 不可行**
+- 跨芯 core↔core 同步的实用通道是 **host 用 BAR MMIO 当中继**: core0 写本芯 GM 标志 → host BAR 轮询读到 → BAR 写入芯 1 GM → core1 (dcci 轮询) 应答原路返回, 实测 **端到端往返 4.1 µs** (单程 ~2µs; 对照纯 memcpy 中转的小包往返 ~19µs)。AICPU 在这条链路上帮不上忙
+
 ## 10. 工具链坑
 
 1. **非 kernel 函数里写 `delete` 会让 bisheng 直接段错误** (clang 插件 bug); 用 static 存储或放 kernel 函数内绕开
@@ -172,5 +178,6 @@ GM 标志位 ping-pong 实测 (双方都是裸 load/store 轮询):
 | [aicpu_tests/10_submit](../aicpu_tests/10_submit) | 任务提交开销 5 种模式 (串行阻塞/7 流窗口/7 线程串行/单流狂发限池/7 线程狂发) |
 | [aicpu_tests/11_memory](../aicpu_tests/11_memory) | AICPU 侧内存: 1:1 验证 / GM 占满场景 / malloc 速度 / 缺页 / overcommit / 并发分配 |
 | [aicpu_tests/12_crossdie](../aicpu_tests/12_crossdie) | NUMA 拓扑 / 跨芯内存 (spill 落点+远端带宽) / 跨芯 GM 指针挂死复现 / SIGSEGV 捕获 |
+| [aicpu_tests/13_bridge](../aicpu_tests/13_bridge) | 远端页迁回验证 / cust 进程隔离与共享通道探测 (全禁) / core↔core 跨芯 host-BAR 中继 4.1µs |
 
 运行方式 (每个目录相同): `CANN_HOME` 指向新布局 CANN (默认 `/usr/local/Ascend/cann`), 可选 `CMAKE_BIN` 指定 cmake, 然后 `./compile.sh && ./run.sh`。各目录的 `run*.log` 是本次实测的原始输出。

@@ -1,0 +1,6 @@
+ℹ️ NPU 0: Ascend310P3, ACL 1.17.0
+ℹ️ NPU 1: Ascend310P3, ACL 1.17.0
+ℹ️ BAR 窗口已映射 (0000:e5:00.0)
+✅ 芯 0 doorbell 标志页走 BAR 直访 (窗口偏移 0x400000, 探测 1345 块 5.4s)
+✅ 芯 1 doorbell 标志页走 BAR 直访 (窗口偏移 0x100400000, 探测 1351 块 8.3s)
+✅ core0(芯0) ↔ host BAR 中继 ↔ core1(芯1): 20000 轮, 端到端往返 4.10 us

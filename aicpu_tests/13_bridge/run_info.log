@@ -1,0 +1,3 @@
+dev0 任务 pid=14790 shm可用=0 回读=0; dev1 任务 pid=14813 shm可用=0; numa_balancing=1
+❌ 两侧 cust 进程 不同 (靠 /dev/shm 共享)
+✅ info 完成

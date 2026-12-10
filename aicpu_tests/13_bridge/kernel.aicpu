@@ -1,0 +1,149 @@
+#include "aicpu_api.h"
+#include "args.h"
+#include <ctime>
+#include <cstdio>
+#include <cstring>
+#include <cstdlib>
+#include <unistd.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
+
+#define ESCAPE(p) asm volatile("" :: "r"(p) : "memory")
+
+static inline uint64_t now_ns() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
+}
+
+static uint64_t node_free_kb(int n) {
+    char path[80], line[256];
+    snprintf(path, sizeof(path), "/sys/devices/system/node/node%d/meminfo", n);
+    FILE* g = fopen(path, "r");
+    if (!g) return ~0ull;
+    uint64_t v = ~0ull;
+    while (fgets(line, sizeof(line), g))
+        if (strstr(line, "MemFree")) { v = strtoull(strchr(line, ':') + 1, nullptr, 10); break; }
+    fclose(g);
+    return v;
+}
+
+static const char* G_bridge_paths[5] = {"/dev/shm/aicpu_b13", "/tmp/aicpu_b13", "/var/tmp/aicpu_b13", "/run/aicpu_b13", "/home/aicpu_b13"};
+
+static volatile int32_t* open_bridge_file(const char* path, int create) { // 文件 mmap MAP_SHARED 跨进程共享
+    int fd = open(path, O_CREAT | O_RDWR, 0666);
+    if (fd < 0) return nullptr;
+    if (create && ftruncate(fd, 4096) != 0) { close(fd); return nullptr; }
+    void* p = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (p == MAP_FAILED) return nullptr;
+    return (volatile int32_t*)p;
+}
+
+static volatile int32_t* open_bridge(int create) { // 依次尝试各候选路径
+    for (int i = 0; i < 5; i++) {
+        volatile int32_t* p = open_bridge_file(G_bridge_paths[i], create);
+        if (p) return p;
+    }
+    return nullptr;
+}
+
+__global__ __aicpu__ uint32_t b_kernel(BArgs args) {
+    uint64_t* o = args.out;
+    if (args.mode == 0) {
+        o[0] = (uint64_t)getpid();
+        o[1] = 0;
+        for (int i = 0; i < 5; i++) { // 逐路径探测文件 mmap 共享
+            volatile int32_t* p = open_bridge_file(G_bridge_paths[i], 1);
+            if (p) { p[0] = 1234 + i; o[1] |= 1ull << i; munmap((void*)p, 4096); }
+        }
+        int shmid = shmget(0x413C9, 4096, IPC_CREAT | 0666); // SysV shm
+        o[2] = 0;
+        if (shmid >= 0) {
+            void* sp = shmat(shmid, nullptr, 0);
+            if (sp != (void*)-1) { ((int32_t*)sp)[0] = 77; o[2] = 1; shmdt(sp); }
+        }
+        FILE* f = fopen("/proc/sys/kernel/numa_balancing", "r");
+        o[3] = ~0ull;
+        if (f) { int v = -1; if (fscanf(f, "%d", &v) == 1) o[3] = (uint64_t)v; fclose(f); }
+    }
+    if (args.mode == 1) { // 桥 A (dev0 侧): GM0.req → S.req; S.ack → GM0.resp
+        volatile int32_t* s = open_bridge(1);
+        if (!s) { o[0] = ~0ull; AscendC::DataStoreBarrier(); return 1; }
+        s[0] = 0; s[16] = 0;
+        asm volatile("dsb st" ::: "memory");
+        o[1] = 1; // ready
+        AscendC::DataStoreBarrier();
+        volatile int32_t* req = args.flags;
+        volatile int32_t* resp = args.flags + 16;
+        uint64_t t_start = now_ns();
+        for (int32_t seq = 1; seq <= (int32_t)args.rounds; seq++) {
+            while (*req < seq) { if (now_ns() - t_start > 20000000000ull) goto out_a; }
+            s[0] = seq;
+            asm volatile("dsb st" ::: "memory");
+            while (s[16] < seq) { if (now_ns() - t_start > 20000000000ull) goto out_a; }
+            *resp = seq;
+            asm volatile("dsb st" ::: "memory");
+            o[2] = (uint64_t)seq;
+        }
+    out_a:
+        munmap((void*)s, 4096);
+    }
+    if (args.mode == 2) { // 桥 B (dev1 侧): S.req → GM1.req; GM1.ack → S.ack
+        volatile int32_t* s = open_bridge(0);
+        if (!s) { o[0] = ~0ull; AscendC::DataStoreBarrier(); return 1; }
+        o[1] = 1;
+        AscendC::DataStoreBarrier();
+        volatile int32_t* req = args.flags;
+        volatile int32_t* ack = args.flags + 16;
+        uint64_t t_start = now_ns();
+        for (int32_t seq = 1; seq <= (int32_t)args.rounds; seq++) {
+            while (s[0] < seq) { if (now_ns() - t_start > 20000000000ull) goto out_b; }
+            *req = seq;
+            asm volatile("dsb st" ::: "memory");
+            while (*ack < seq) { if (now_ns() - t_start > 20000000000ull) goto out_b; }
+            s[16] = seq;
+            asm volatile("dsb st" ::: "memory");
+            o[2] = (uint64_t)seq;
+        }
+    out_b:
+        munmap((void*)s, 4096);
+    }
+    if (args.mode == 3) { // 远端内存保持: 占满期分配 → host 释放占位 → 反复触碰看是否迁回
+        o[0] = node_free_kb(0) >> 10;
+        o[1] = node_free_kb(1) >> 10;
+        uint8_t* p = (uint8_t*)malloc(args.size);
+        ESCAPE(p);
+        if (!p) { o[15] = 1; AscendC::DataStoreBarrier(); return 1; }
+        memset(p, 0x11, args.size);
+        ESCAPE(p);
+        o[2] = node_free_kb(0) >> 10;
+        o[3] = node_free_kb(1) >> 10;
+        args.ctrl[0] = 1; // ready, 等 host 释放 GM 占位
+        AscendC::DataStoreBarrier();
+        uint64_t t_start = now_ns();
+        while (*(volatile uint64_t*)(args.ctrl + 1) != 1) { if (now_ns() - t_start > 20000000000ull) break; }
+        for (int r = 0; r < 4; r++) { // 反复触碰 + 读, 观察页是否被 NUMA balancing 迁回本地
+            memset(p, 0x22 + r, args.size);
+            ESCAPE(p);
+            uint64_t* q = (uint64_t*)p;
+            uint64_t acc = 0;
+            for (uint64_t i = 0; i < args.size / 8; i++) acc += q[i];
+            ESCAPE(&acc);
+            o[4 + r * 2] = node_free_kb(0) >> 10;
+            o[5 + r * 2] = node_free_kb(1) >> 10;
+        }
+        uint64_t t0 = now_ns();
+        uint64_t* q = (uint64_t*)p;
+        uint64_t acc = 0;
+        for (uint64_t i = 0; i < args.size / 8; i++) acc += q[i];
+        ESCAPE(&acc);
+        o[12] = args.size * 1000 / (now_ns() - t0); // 最终读带宽 MB/s
+        free(p);
+    }
+    AscendC::DataStoreBarrier();
+    return 0;
+}
