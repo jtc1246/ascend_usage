@@ -25,6 +25,8 @@ CANN 9.0 的新 ASC 框架 (非传统 CpuKernel 自定义算子包那条路), �
 
 实测全部正确: 复杂分支循环 (collatz)、`std::vector` 百万级 push_back + `std::sort`、`std::unordered_map` 20 万条、`new` 64MB + 读写校验、深递归、`clock_gettime`、`sched_getcpu`、`sin/cos` (结果与 host **逐位一致**)。`AscendC::printf` 经 runtime 回传到 host stdout。
 
+时钟 (aicpu_tests/09): `clock_gettime` (MONOTONIC/REALTIME) 和 `gettimeofday` 都可用且走 vDSO, **~36.5 ns/次 ≈ 27.5M 次/秒** (host x86 对照 21.4 ns); **`cntvct_el0` EL0 可直读**, `mrs` 一条指令 **1.05 ns/次** (~950M 次/秒), `cntfrq_el0` = 38.4MHz 即分辨率 26 ns — 自旋循环里限频/计时用 cntvct 直读, 比 clock_gettime 便宜 35 倍, 26ns 分辨率对这类用途足够。
+
 限制:
 
 - **不能自建线程**: kernel 里 `pthread_create` 被 seccomp 拒绝 (EPERM, aicpu_tests/04), fork 同理不用想
@@ -115,5 +117,6 @@ GM 标志位 ping-pong 实测 (双方都是裸 load/store 轮询):
 | [aicpu_tests/06_core_pingpong](../aicpu_tests/06_core_pingpong) | AICPU ↔ AI Core GM 标志位 ping-pong 延迟 |
 | [aicpu_tests/07_host_comm](../aicpu_tests/07_host_comm) | host ↔ AICPU 通信 (memcpy 路 + BAR MMIO 纯内存路) |
 | [aicpu_tests/08_bandwidth](../aicpu_tests/08_bandwidth) | AICPU 读写显存带宽 (朴素/NEON+预取/多任务并行) |
+| [aicpu_tests/09_clock](../aicpu_tests/09_clock) | 取时间速率 (clock_gettime/gettimeofday vDSO, cntvct_el0 直读) |
 
 运行方式 (每个目录相同): `CANN_HOME` 指向新布局 CANN (默认 `/usr/local/Ascend/cann`), 可选 `CMAKE_BIN` 指定 cmake, 然后 `./compile.sh && ./run.sh`。各目录的 `run*.log` 是本次实测的原始输出。

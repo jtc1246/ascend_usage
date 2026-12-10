@@ -1,0 +1,8 @@
+== AICPU 侧 ==
+clock_gettime(CLOCK_MONOTONIC): 36.4 ns/次 = 27.5 M次/秒
+clock_gettime(CLOCK_REALTIME):  36.8 ns/次 = 27.2 M次/秒
+gettimeofday:                   36.9 ns/次 = 27.1 M次/秒
+cntvct_el0 直读:                1.05 ns/次 = 950 M次/秒 (cntfrq=38400000 Hz, 分辨率 26.0 ns)
+== host 侧对照 ==
+clock_gettime(CLOCK_MONOTONIC): 21.4 ns/次 (sink=0)
+✅ 完成
