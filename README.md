@@ -56,6 +56,7 @@ export BUILD_DIR="$PWD/demos/build"
 - 详细使用说明、关键实现和注意事项: [docs/CPP-DEVELOPMENT-GUIDE.md](docs/CPP-DEVELOPMENT-GUIDE.md)
 - 310P 性能特性与陷阱实测 (算力/带宽/延迟/mmad/ISA 静默坑/多卡): [docs/310P-PERFORMANCE.md](docs/310P-PERFORMANCE.md)
 - 310P 卡上 CPU (AI CPU) 实测 (提交任意 C++ 任务/并行模型/28s 看门狗/通信延迟/访存带宽): [docs/310P-CPU-TEST.md](docs/310P-CPU-TEST.md), 测试代码在 [aicpu_tests/](aicpu_tests)
+- AICPU 两个硬限制的排查记录 (28s 看门狗、跨芯内存, 为什么不行/试过哪些方案): [docs/310P-CPU-LIMITS.md](docs/310P-CPU-LIMITS.md)
 - 最终双 Device 运行记录: [logs/run-final-both-devices.log](logs/run-final-both-devices.log)
 - 第三方样例来源与许可说明: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 

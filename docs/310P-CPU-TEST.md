@@ -60,7 +60,7 @@ CANN 9.0 的新 ASC 框架 (非传统 CpuKernel 自定义算子包那条路), �
 
 单个 AICPU 任务执行 **~28 秒**后, 设备侧 `aicpu_custom_scheduler` 的监控线程 (`aicpusd_monitor.cpp HandleTaskTimeout`) 会请求 tsdaemon **把整个 cust 调度进程杀掉**。计时、判定、击杀全部发生在卡上, 与宿主机无关。
 
-全部尝试过的绕法, **全部无效**:
+全部尝试过的绕法, **全部无效** (完整排查记录见 [310P-CPU-LIMITS.md](310P-CPU-LIMITS.md)):
 
 | 手段 | 结果 |
 |---|---|
@@ -146,7 +146,7 @@ GM 标志位 ping-pong 实测 (双方都是裸 load/store 轮询):
 - ⚠️ **绝对不要在 AICPU 任务里解引用另一个 device 的 GM 指针** (aclrtMalloc 的 VA 是按 device 的地址空间): 不是 SIGSEGV 而是**总线级挂死** — 任务永久卡住, 28 秒后看门狗杀进程, 一切连坐 (实测复现 3 次, 其中一次是缓冲误分配在对方芯上的乌龙)。SIGSEGV 捕获机制对普通野指针 (如地址 16) 工作正常, 对这种挂死无效
 - `sigaction` + `sigsetjmp/siglongjmp` 在 kernel 里可用, 可以把野指针访问变成可恢复错误
 
-### 9.2 远端内存钉不住, 跨芯桥只能靠 host (aicpu_tests/13)
+### 9.2 远端内存钉不住, 跨芯桥只能靠 host (aicpu_tests/13; 完整排查记录见 [310P-CPU-LIMITS.md](310P-CPU-LIMITS.md))
 
 - **"占满本地→分配→释放占位"借不长远端内存**: numa_balancing=1 (且 set_mempolicy 被禁), 本地腾出空间后内核自动把远端页迁回本地 (实测 2GB 溢到 node1 的 576MB 在释放占位并几轮触碰后全部回流, 读带宽恢复本地值)。反过来这是个好性质: 本地紧张时 malloc 自动借对面、宽松后自动搬回来, 全程不用管
 - **两颗芯的任务跑在两个独立的 cust 进程里** (pid 不同), 且沙箱堵死了所有进程间共享通道: shm_open 失败、全文件系统只读 (/dev/shm /tmp /var/tmp /run 都建不了文件)、SysV shmget 失败 — **纯 AICPU 的跨芯桥 (A↔共享内存↔B) 不可行**

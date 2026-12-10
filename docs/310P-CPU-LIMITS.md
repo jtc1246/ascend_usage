@@ -1,0 +1,64 @@
+# 310P AICPU 两个硬限制: 任务时长与跨芯内存
+
+记录 AICPU kernel 的两个绕不过去的限制: **单任务 ~28 秒的看门狗**和**无法主动使用另一颗芯的内存**。本文重点是"为什么不行、试过哪些方案、各自怎么失败的", 供后续版本复测和避免重复踩坑。环境: Atlas 300I Duo, HDK 26.1.1, CANN 9.0.0, 2026-12-10。概览与可用结论见 [docs/310P-CPU-TEST.md](310P-CPU-TEST.md) 第 5、9 节, 实验代码在 [aicpu_tests/](../aicpu_tests) 03/04/05/12/13。
+
+## 1. 常驻任务 ~28 秒上限
+
+### 1.1 现象与归属
+
+单个 AICPU 任务执行到 ~28 秒 (27~29, 含巡检粒度误差) 时被杀, 设备日志:
+
+```
+[ERROR] CCECPU(aicpu_custom_scheduler) [aicpusd_monitor.cpp:245][HandleTaskTimeout]
+  Send timeout to tsdaemon, tsdaemon will kill aicpu-custom-sd process, op name[..._interface]
+```
+
+- 计时、判定、击杀**全部发生在卡上**: `aicpu_custom_scheduler` (用户 kernel 所在的 cust 调度进程) 的监控线程 (AicpuMonitor) 巡检任务时长, 超时后请求同在卡上的 tsdaemon 把**整个 cust 进程杀掉**。与宿主机驱动无关, 也不是硬件定时器, 就是设备 OS 里的一个用户态监控线程
+- 该组件随**驱动/固件包**烧在卡上, 不随 CANN toolkit 走 — 换 CANN 版本大概率无效, 升级驱动/固件有可能改变行为
+- 副作用 (对常驻设计反而有利): 看门狗不依赖 host 进程存活, host 崩掉残留的自旋任务 28 秒内必被清掉, 不会永久烧核
+
+### 1.2 被杀的后果 (比"任务失败"严重得多)
+
+1. 击杀是**进程级**的: 本 host 进程的所有流/上下文随之报废 (后续 launch 不执行、sync 全 507046 超时, 连 aclrtCreateStream 都可能阻塞)
+2. cust 进程重启期间 (观察到 15 秒量级), **新提交的 AICPU 任务被静默丢弃**: 不报错、永不执行, 上层看就是任务凭空消失。禁止在看门狗击杀后立即重试
+3. 连带陷阱: 任务自旋期间调 `aclrtResetDevice` 会挂死 (>90s 不返回); `aclrtStreamAbort`/`aclrtStreamStop`/`aclrtDeviceTaskAbort` 全部 207000 不支持 — **没有任何外部强停手段**, 唯一退出方式是任务自己轮询 GM 标志自愿 return (0.1~0.2ms)
+
+### 1.3 尝试过且全部无效的方案 (aicpu_tests/03, 04)
+
+| # | 方案 | 结果 |
+|---|---|---|
+| 1 | env `AICPU_MODEL_TIMEOUT=600` | 照死 ~28s。该 env 只控制 model 模式的 SetModelTimeoutFlag; 设备日志里 "Not set aicpu model timeout. Env is not set." 极具误导性, 它与任务级看门狗 (HandleTaskTimeout) 是两条路 |
+| 2 | `aclrtSetOpExecuteTimeOut(WithMs)` / `aclrtSetOpWaitTimeout` | 调用返回成功, 照死。`aclrtGetOpExecuteTimeout` 查到默认值本来就是 547609ms >> 28s, 说明它管的不是这个看门狗 |
+| 3 | launch 属性 `ACL_RT_LAUNCH_KERNEL_ATTR_TIMEOUT = 600` | 照死。为传该属性专门打通了手动下发链路 (`aclrtBinaryLoadFromData` cpuKernelMode=2 + `aclrtRegisterCpuFunc` + `aclrtLaunchKernelWithConfig`, 本身可用), 属性被接受但对 AICPU 监控无效 |
+| 4 | 同上, TIMEOUT = 0 (指望"0=不限") | 照死 |
+| 5 | `ACL_RT_LAUNCH_KERNEL_ATTR_TIMEOUT_US` 传极大值 | 照死 |
+| 6 | kernel 内 `pthread_create` 挂 detached 常驻线程, 任务本体秒退 (看门狗只盯任务) | **seccomp EPERM**, cust 进程沙箱禁止建线程 (fork 同理) |
+| 7 | 找编译期开关: `bisheng --help-hidden` 全部 aicpu 选项 | 没有任何 timeout 相关选项 |
+| 8 | 逆向找阈值来源: host 侧 `libhost_aicpu_scheduler.so` 的 AicpuMonitor 系列函数 | 全是空桩 (host 部署形态), 真实逻辑在设备侧固件二进制里, 宿主机文件系统拿不到, 无法确认阈值是否存在配置面。runtime 里的 RuntimeConfig.ini `default_task_exec_timeout` 是 XPU 专用路径, 与本卡无关 |
+
+结论: 当前版本下 ~28 秒是**用户态不可配置的硬限制**。
+
+### 1.4 可用方案: 续租 (aicpu_tests/05)
+
+任务存活 20 秒自行 return, host 在 FAST_LAUNCH 流 sync 后立即重发下一代。实测 120 秒 6 代, **换代空窗 avg 0.55ms / max 0.66ms**; 服务协议走 GM 标志位, 空窗期命令留在 GM 不丢, 只多等零点几毫秒。注意: 租期要留足余量 (20s < 28s), 且绝不能让任务自然超时 (后果见 1.2)。
+
+## 2. 无法主动使用另一颗芯的内存
+
+### 2.1 背景
+
+一张 Duo 卡两颗芯**共用一个设备 OS** (MemTotal = 两芯显存之和 94GB, 6 个 NUMA node: node0/1 = 两芯主池 ~42GB, node2/3 = 各 4GB p2p 预留, node4/5 = 各 432MB 系统区), GM 与 OS 内存同池 1:1 入账。物理上 CPU 访问对方芯内存的通路存在且可用, 但**所有"主动"使用它的手段都被堵死**。
+
+### 2.2 尝试过的方案与失败方式 (aicpu_tests/12, 13)
+
+| # | 方案 | 结果 |
+|---|---|---|
+| 1 | 直接解引用另一个 device 的 GM 指针 (aclrtMalloc 的 VA) | **总线级挂死**: load 永不返回, 不是 SIGSEGV (handler 装好也没用, 对地址 16 这类普通野指针倒是能正常捕获), 28 秒后看门狗杀进程连坐。复现 3 次, 其中 1 次是缓冲误分配在另一 device 的 current context 上 — 多 device 程序给 AICPU 传指针前必须核对分配时的 context, 这个坑极隐蔽 |
+| 2 | `set_mempolicy(MPOL_BIND)` 绑定 node 后 malloc | seccomp 拦截, 返回 -1 (`get_mempolicy` 同样被拦, 连查询页面落点都不行, 只能靠 node MemFree 差值推断) |
+| 3 | "占满本地 → malloc 溢到对面 → 释放本地占位"钉住远端页 | **钉不住**: 占满时分配确实落到远端 node (可用, 远端读 4.1 / 写 5.1 GB/s, 本地 6.7 / 23.6), 但 `numa_balancing=1` 且无法关闭 (文件系统只读), 本地腾出空间后内核把页自动迁回本地, 几轮触碰后全部回流 |
+| 4 | 两芯的 AICPU 任务共享一块内存 (做纯卡内跨芯桥) | 全堵死: 两芯任务跑在**两个独立的 cust 进程** (pid 不同) → malloc 不共享; `shm_open` 失败; `/dev/shm` `/tmp` `/var/tmp` `/run` `/home` 全只读, 建不了任何文件 → 文件 mmap MAP_SHARED 不可行; SysV `shmget` 失败。沙箱只留了"算 + 读系统文件 + 读写本 device GM/堆/栈" |
+
+### 2.3 结论与替代
+
+- **被动借用是正常功能**: 本芯内存紧张时 malloc 自动落到对面芯 (带宽打 6~8 折), 宽松后自动迁回, 全程无感 — 对"AICPU 自己的工作内存"这个用途反而省心
+- **主动常驻对面 / 两芯共享**: 当前版本做不到, 别设计依赖它的方案
+- 跨芯同步的实用通道是 **host 用 BAR MMIO 当中继** (core0 ↔ host ↔ core1 端到端往返 4.1µs, aicpu_tests/13 的 demo2), 跨芯数据仍走 DMA 经 host 中转; AICPU 在跨芯链路上帮不上忙
