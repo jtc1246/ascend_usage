@@ -31,7 +31,7 @@ CANN 9.0 的新 ASC 框架 (非传统 CpuKernel 自定义算子包那条路), �
 
 - **不能自建线程**: kernel 里 `pthread_create` 被 seccomp 拒绝 (EPERM, aicpu_tests/04), fork 同理不用想
 - 没有 blockIdx 之类的 API (`aicpu_api.h` 只有 printf / assert / DataStoreBarrier), 多实例用 GM 原子自增自行分工
-- malloc 的内存来自设备侧 OS 预留区 (量级 ~1GB, 大分配自行节制); GM 大数据走入参指针
+- malloc 的内存与 GM 同池 (见第 9 节), 余量 = 总池减去两芯已分配的 GM; 与 host 交换的大数据仍走入参 GM 指针
 
 ## 4. 执行模型与并行 (aicpu_tests/02)
 
@@ -111,15 +111,35 @@ GM 标志位 ping-pong 实测 (双方都是裸 load/store 轮询):
 - **CPU 簇到 DRAM 的口径封顶 ~29 GB/s** (vs AI Core/DMA 的 204 GB/s): 读单核受延迟限制 (优化只 +22%), 写单核即可打满口径
 - 含义: AICPU 适合逻辑复杂、数据量小的活; 按字节算力比它碰大数据不如 AI Core 一个数量级
 
-## 9. 工具链坑
+## 9. AICPU 侧内存 (aicpu_tests/11)
+
+- **一张 Duo 卡两颗芯共用一个设备 OS**: 设备侧 /proc/meminfo 的 MemTotal = 94018 MB, 正好等于两颗芯可见显存之和 (47301 + 46717, 关 ECC 值) — "两个独立 device" 只是 ACL 层的呈现, CPU/OS 层是一体的 (这也解释了第 1 节的 nproc=16 和两芯 worker 的 cpu 编号 1-7 / 9-15)
+- **GM 与 OS 内存是同一个池子, 入账 1:1**: aclrtMalloc 吃满芯 0 的 44.5GB 后, 设备 OS 的 MemAvailable 从 91.6GB 掉到 45.8GB; kernel 里 malloc 256MB 并触碰后, 进程 RSS +256MB、MemAvailable −256MB, free (munmap) 后全数归还 — 无隐藏放大
+- **GM 占满不影响 AICPU 任务**: 芯 0 的 GM 只剩 ~200MB 时, 纯栈任务、1K/10K/100K/1M 小块 malloc、256MB 大块 malloc 全部正常 (余量来自另一颗芯的份额 + OS 预留; 推论: 两芯 GM 都吃满时 AICPU malloc 的余量只剩 ~2GB 量级)
+- **有完整虚拟内存, overcommit_memory=1 (always)**: malloc 64GB (远超可用) 照样成功 (~20-30µs, 只建 VA 映射); ⚠️ malloc 成功不代表内存存在, 真写超了会 OOM 杀进程 (后果等同看门狗击杀, 见第 5 节)
+- malloc 速度 (glibc 稳态, 释放的块被缓存复用):
+
+| 大小 | 纯 malloc+free | malloc+逐页触碰+free |
+|---|---|---|
+| 1K | 22 ns | 24 ns |
+| 10K | 67 ns | 71 ns |
+| 100K | 68 ns | 150 ns |
+| 1M | 70 ns | 2.0 µs |
+| 16M | 92 ns | 155 µs |
+
+- **缺页 (首次触碰) ≈ 1.9 µs/页** (4KB, 含零填; 同页二次写只要 36ns, 无 THP 迹象) — 折合 **~0.5 ms/MB**: 新大缓冲第一次用很贵, 常驻服务的缓冲应启动时触碰预热
+- 并发分配: 7 实例同时 malloc(1M)+触碰+free, 单次 2.0 → 5.8 µs, 有竞争但可用
+
+## 10. 工具链坑
 
 1. **非 kernel 函数里写 `delete` 会让 bisheng 直接段错误** (clang 插件 bug); 用 static 存储或放 kernel 函数内绕开
 2. `.aicpu` 是双 pass 编译 (host + device), `#include <arm_neon.h>` 必须用 `#if defined(__aarch64__) && defined(__ARM_NEON)` 守护, 否则 host pass 报 soft-float ABI 错
 3. gcc 7.3 的 libstdc++ 下 `_Exit`、initializer_list for-range 等都要显式 include 对应头文件 (`<cstdlib>`、`<initializer_list>`), 平时被连带包含的这里不会
 4. host 侧 `.asc` 链接数学函数要显式 `target_link_libraries(... m)`
 5. `aclrtSynchronizeStreamWithTimeout` 超时返回 507006/507046; `ACL_ERROR_WAIT_TIMEOUT` 宏在本版本头文件里不存在
+6. **-O2 会把 malloc+free 成对调用、写给死缓冲的 memset 整段消除** (最初内存测试全测出 0): 所有分配/触碰路径必须加逃逸屏障 `asm volatile("" :: "r"(p) : "memory")`, 或让数据真正流出到 out
 
-## 10. 测试代码索引
+## 11. 测试代码索引
 
 | 目录 | 内容 |
 |---|---|
@@ -133,5 +153,6 @@ GM 标志位 ping-pong 实测 (双方都是裸 load/store 轮询):
 | [aicpu_tests/08_bandwidth](../aicpu_tests/08_bandwidth) | AICPU 读写显存带宽 (朴素/NEON+预取/多任务并行) |
 | [aicpu_tests/09_clock](../aicpu_tests/09_clock) | 取时间速率 (clock_gettime/gettimeofday vDSO, cntvct_el0 直读) |
 | [aicpu_tests/10_submit](../aicpu_tests/10_submit) | 任务提交开销 5 种模式 (串行阻塞/7 流窗口/7 线程串行/单流狂发限池/7 线程狂发) |
+| [aicpu_tests/11_memory](../aicpu_tests/11_memory) | AICPU 侧内存: 1:1 验证 / GM 占满场景 / malloc 速度 / 缺页 / overcommit / 并发分配 |
 
 运行方式 (每个目录相同): `CANN_HOME` 指向新布局 CANN (默认 `/usr/local/Ascend/cann`), 可选 `CMAKE_BIN` 指定 cmake, 然后 `./compile.sh && ./run.sh`。各目录的 `run*.log` 是本次实测的原始输出。

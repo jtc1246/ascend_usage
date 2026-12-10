@@ -1,0 +1,32 @@
+== mode0 设备侧 OS 内存环境 ==
+sysinfo可用=1 total=94018 MB free=91983 MB; /proc/meminfo: MemTotal=94018 MB MemFree=91983 MB MemAvailable=91567 MB; 本进程RSS=10 MB; overcommit_memory=1
+== mode1 大块 256MB 分配 1:1 验证 ==
+malloc成功=1; RSS: 10 → 触碰后 266 → free后 10 MB (增量 256 MB, 应≈256)
+MemAvailable: 91567 → 91311 → 91567 MB (减量 256 MB, 应≈256)
+== mode4 malloc 速度 (空闲 GM 状态) ==
+1K  : 纯 malloc+free     22 ns/次 (45.5M 次/秒); malloc+逐页触碰+free       24 ns/次
+10K : 纯 malloc+free     67 ns/次 (14.9M 次/秒); malloc+逐页触碰+free       74 ns/次
+100K: 纯 malloc+free     67 ns/次 (14.9M 次/秒); malloc+逐页触碰+free      151 ns/次
+1M  : 纯 malloc+free     68 ns/次 (14.7M 次/秒); malloc+逐页触碰+free     1974 ns/次
+16M : 纯 malloc+free     98 ns/次 (10.2M 次/秒); malloc+逐页触碰+free   155451 ns/次
+== mode5 page fault 开销 (128MB 逐页) ==
+首次触碰 1945 ns/页, 二次写 36 ns/页 → page fault ≈ 1909 ns/页 (32768 页)
+== mode6 overcommit (malloc 不触碰) ==
+1GB: ✅ malloc 成功 (29 us, 触碰前 64MB 正常)
+2GB: ✅ malloc 成功 (21 us, 触碰前 64MB 正常)
+4GB: ✅ malloc 成功 (19 us, 触碰前 64MB 正常)
+8GB: ✅ malloc 成功 (19 us, 触碰前 64MB 正常)
+16GB: ✅ malloc 成功 (18 us, 触碰前 64MB 正常)
+32GB: ✅ malloc 成功 (19 us, 触碰前 64MB 正常)
+64GB: ✅ malloc 成功 (20 us, 触碰前 64MB 正常)
+== mode7 并发 malloc(1M)+触碰+free ==
+1 实例并发: 最慢实例 2.0 us/次 (malloc 1MB+256页触碰+free)
+7 实例并发: 最慢实例 5.9 us/次 (malloc 1MB+256页触碰+free)
+== GM 占满场景 ==
+占满前 GM free=44.86 GB
+已吃掉 44.50 GB, 剩余 free=209 MB
+GM 吃满后设备 OS: MemFree=46229 MB MemAvailable=45813 MB (对照吃满前 91569)
+✅ GM 占满后纯栈任务: sync=0, 校验=8355840 (应 8355840), 成功标志=1
+✅ GM 占满后小块 malloc: 1K=1 10K=1 100K=1 1M=1 (1=成功且校验对)
+✅ GM 占满后大块 256MB: malloc成功=1, RSS 增量 256 MB
+✅ 完成 (GM 已释放)
