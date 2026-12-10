@@ -1,1 +1,0 @@
-/root/ascend-npu-test/cann/cann-9.0.0/bin/bisheng CMakeFiles/demo.dir/main.asc.o CMakeFiles/demo.dir/kernel.aicpu.o -o demo  -lpthread -ldl -lm

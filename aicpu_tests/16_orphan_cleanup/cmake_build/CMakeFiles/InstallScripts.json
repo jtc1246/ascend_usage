@@ -1,7 +1,0 @@
-{
-	"InstallScripts" : 
-	[
-		"/root/ascend-npu-test/ascend_usage/aicpu_tests/16_orphan_cleanup/cmake_build/cmake_install.cmake"
-	],
-	"Parallel" : false
-}

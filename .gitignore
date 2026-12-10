@@ -2,6 +2,7 @@
 demos/build/
 demos/build-*/
 build/
+aicpu_tests/*/cmake_build/
 
 # Compiled artifacts
 *.o
