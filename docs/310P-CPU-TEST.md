@@ -76,13 +76,13 @@ CANN 9.0 的新 ASC 框架 (非传统 CpuKernel 自定义算子包那条路), �
 - cust 进程重启期间 (观察到 15 秒量级), **新提交的 AICPU 任务被静默丢弃**: 不报错、永不执行, 对上层表现为任务"消失"
 - 副作用也有好处: 不依赖宿主机进程存活, host 崩了残留的自旋任务 28 秒内一定被清掉, 不会永久烧核
 
-**解法一 = 续租 (aicpu_tests/05)**: 任务存活 20 秒自行 return, host 在 FAST_LAUNCH 流上 sync 后立即重发下一代。实测 120 秒 6 代, **换代空窗 avg 0.55ms / max 0.66ms**; 服务协议走 GM 标志位, 空窗期间命令留在 GM 里不丢, 只是响应多等零点几毫秒。任意时长的常驻服务实际可用。
+**首选方案 = 当前进程运行时 patch (aicpu_tests/15, HDK 26.1.1 限定)**: 驱动包内的设备 rootfs 可提取, 已定位设备库的 `mov x20, #28` 和超时比较分支; rootfs 有 CMS 签名但当前 `pkcs-enable=Disable` (验签关闭), AICPU kernel 可在同一 cust 进程内用 `mprotect` 对该比较分支做版本校验后的定点 patch。实测 45 秒和 120 秒存活并正常退出, 示例代码见 [310P-CPU-LIMITS.md](310P-CPU-LIMITS.md) 1.5 节。仍必须保留 GM 主动退出协议。
 
-**解法二 = 当前进程运行时 patch (aicpu_tests/15, HDK 26.1.1 限定)**: 驱动包内的设备 rootfs 可提取, 已定位设备库的 `mov x20, #28` 和超时比较分支; rootfs 有 CMS 签名不能直接改包, 但 AICPU kernel 可在同一 cust 进程内用 `mprotect` 对该比较分支做版本校验后的定点 patch。实测 45 秒和 120 秒存活并正常退出, 详见 [310P-CPU-LIMITS.md](310P-CPU-LIMITS.md) 1.5 节。仍必须保留 GM 主动退出协议。
+**替代方案 = 续租 (aicpu_tests/05)**: 任务存活 20 秒自行 return, host 在 FAST_LAUNCH 流上 sync 后立即重发下一代。实测 120 秒 6 代, **换代空窗 avg 0.55ms / max 0.66ms**; 服务协议走 GM 标志位, 空窗期间命令留在 GM 里不丢, 只是响应多等零点几毫秒。适合不希望修改运行时代码的场景。
 
 ## 6. 停止语义 (aicpu_tests/03 abort 模式)
 
-- **唯一可靠的停止方式 = GM 标志位自愿退出**: host 同步 memcpy 写标志 → 任务轮询到后 return, 实测从写标志到 sync 返回 **0.08~0.2 ms**
+- **主动停止单个运行中任务, 唯一可靠方式 = GM 标志位自愿退出**: host 同步 memcpy 写标志 → 任务轮询到后 return, 实测从写标志到 sync 返回 **0.08~0.2 ms**; host 进程异常退出则另有驱动/TS 的自动清理路径 (见 [310P-CPU-LIMITS.md](310P-CPU-LIMITS.md) 1.5 节)
 - 外部强停 API 在 310P 全军覆没: `aclrtStreamAbort` / `aclrtStreamStop` / `aclrtDeviceTaskAbort` 全部返回 207000 (不支持); **任务还在自旋时调 `aclrtResetDevice` 会挂死** (>90 秒不返回, 别这么做)
 - 任务在跑时本进程其它流一切正常 (abort 失败后新建流、新任务都正常执行)
 
@@ -103,12 +103,14 @@ GM 标志位 ping-pong 实测 (双方都是裸 load/store 轮询):
 
 ### 7.1 AICPU 当调度员: 预下发 + 门控 (代替"从 AICPU 下发 kernel")
 
-AICPU **不能**向 AI Core 提交任务 (下发链路全在 host runtime, 设备侧无接口, 详见 [310P-CPU-LIMITS.md](310P-CPU-LIMITS.md) 第 3 节), 但预下发 + 门控可以凑出等效语义:
+AICPU **不能**向 AI Core 提交任务 (下发链路全在 host runtime, 设备侧无接口, 详见 [310P-CPU-LIMITS.md](310P-CPU-LIMITS.md) 第 3 节), 但预下发 + 门控可以凑出等效语义。
+
+**不要仅为了降低延迟而追求"从 NPU CPU 直接提交 kernel"**: 卡内 GM doorbell 往返本身就要 **1.4~1.8µs**, 与 host 经 BAR MMIO 提交/通知处于同一量级, 主要成本在缓存一致性传播和轮询, 不在 PCIe。即使未来通过自定义普通进程实现卡内提交, 它的价值也主要是 host 解耦和独立运行, 而不是明显的延迟优化。
 
 - host 预下发带 GM 门 (db_gate 式自旋) 的 AI Core kernel, AICPU 写 GM 标志放行, **放行往返 1.4~1.8µs** (与 host 走 BAR 同级)
 - 动态参数: AICPU 放行前把任务描述符 (分支选择/shape/地址) 写进 GM, kernel 过门后先读描述符再干活; "动态选 kernel" = 预下发通用 worker 按描述符分支, 或多条带门的链由 AICPU 决定放行哪条 (未放行的用"跳过"标志统一收掉)
-- 边界条件 (均已实测): 预下发是消耗品, 每个 kernel 放行一次即结束, host 持续补货 (异步 launch 2.4µs/个, 设备侧单流可排队 ~750+); **AI Core 自旋门不受 28 秒看门狗管** (那是 AICPU cust 进程专属, AI Core 走 547s 算子超时), 门可以开很久; AICPU 调度员本体用续租常驻 (第 5 节)
-- 组合形态: host 批量预下发带门的 kernel 链 → 续租 AICPU 常驻任务当调度员 (放行 / 读结果 / 写描述符) → host 只补货和收发请求
+- 边界条件 (均已实测): 预下发是消耗品, 每个 kernel 放行一次即结束, host 持续补货 (异步 launch 2.4µs/个, 设备侧单流可排队 ~750+); **AI Core 自旋门不受 28 秒看门狗管** (那是 AICPU cust 进程专属, AI Core 走 547s 算子超时), 门可以开很久; AICPU 调度员本体常驻优先用运行时 patch (第 5 节), 续租作为替代
+- 组合形态: host 批量预下发带门的 kernel 链 → 常驻 AICPU 调度员 (放行 / 读结果 / 写描述符) → host 只补货和收发请求
 
 ## 8. AICPU 访显存带宽 (aicpu_tests/08)
 
@@ -161,6 +163,7 @@ AICPU **不能**向 AI Core 提交任务 (下发链路全在 host runtime, 设�
 
 - **"占满本地→分配→释放占位"借不长远端内存**: numa_balancing=1 (且 set_mempolicy 被禁), 本地腾出空间后内核自动把远端页迁回本地。17 的对照实测: 释放占位后 2GB 中只剩 65536 页 (~256MB) 还在 node1, 其余全部回流
 - **但"保持本芯占满"可以稳定使用另一芯内存 (aicpu_tests/17)**: 本芯 GM 占位不释放期间, 远端分配及后续多轮读写不会回迁 — 初始和最终 `N0=278 N1=524011` 完全一致 (2GB, 524288 页, 少量系统页差)。用法: ① host 用 aclrtMalloc 吃满本芯 GM; ② AICPU 用普通匿名 `mmap` 分配并触碰目标内存, 自然溢到 node1; ③ 整个使用周期都保持占位, 最后先 `munmap` 远端再释放占位。代价是必须一直占着本芯 GM, 不适合同时需要本芯大量空闲内存的场景
+- **应用场景限制**: 当前主要需求是 host 向多张 300I Duo 广播内容、再统一收集结果, 同一张卡两个芯之间直接通信的收益很有限。不要为了"卡内跨芯"单独设计数据通路; 上述保持方案只推荐给确实需要长期驻留另一芯大缓冲的场景
 - 其它定向手段实测均不可用: `mbind`/`move_pages`/`set_mempolicy_home_node`/`mlock`/`mlock2` 全 EPERM; `MAP_LOCKED` 不生效 (`smaps Locked=0` 且仍回迁); `prlimit64` 提额也 EPERM; `sched_setaffinity` 切到另一芯 CPU 同样 EPERM
 - **两颗芯的任务跑在两个独立的 cust 进程里** (pid 不同), 且沙箱堵死了所有进程间共享通道: shm_open 失败、全文件系统只读 (/dev/shm /tmp /var/tmp /run 都建不了文件)、SysV shmget 失败 — **纯 AICPU 的跨芯桥 (A↔共享内存↔B) 不可行**
 - 跨芯 core↔core 同步的实用通道是 **host 用 BAR MMIO 当中继**: core0 写本芯 GM 标志 → host BAR 轮询读到 → BAR 写入芯 1 GM → core1 (dcci 轮询) 应答原路返回, 实测 **端到端往返 4.1 µs** (单程 ~2µs; 对照纯 memcpy 中转的小包往返 ~19µs)。AICPU 在这条链路上帮不上忙

@@ -1,6 +1,6 @@
 # 310P AICPU 两个硬限制: 任务时长与跨芯内存
 
-记录 AICPU kernel 的两个绕不过去的限制: **单任务 ~28 秒的看门狗**和**无法主动使用另一颗芯的内存**。本文重点是"为什么不行、试过哪些方案、各自怎么失败的", 供后续版本复测和避免重复踩坑。环境: Atlas 300I Duo, HDK 26.1.1, CANN 9.0.0, 2026-12-10。概览与可用结论见 [docs/310P-CPU-TEST.md](310P-CPU-TEST.md) 第 5、9 节, 实验代码在 [aicpu_tests/](../aicpu_tests) 03/04/05/12/13。
+记录 AICPU kernel 的两个重点限制及已验证的工程解法: **单任务 ~28 秒的看门狗**和**跨芯内存分配与保持**。本文保留失败方案, 也明确哪些方案在当前场景有实际价值。环境: Atlas 300I Duo, HDK 26.1.1, CANN 9.0.0, 2026-12-10。概览与可用结论见 [docs/310P-CPU-TEST.md](310P-CPU-TEST.md) 第 5、9 节, 实验代码在 [aicpu_tests/](../aicpu_tests) 03/04/05/12/13/17。
 
 ## 1. 常驻任务 ~28 秒上限
 
@@ -38,9 +38,9 @@
 
 结论: 常规 CANN/ACL 用户接口下 ~28 秒不可配置; 但可通过 1.5 节的运行时定点 patch 解除当前进程的限制。
 
-### 1.4 可用方案: 续租 (aicpu_tests/05)
+### 1.4 替代方案: 续租 (aicpu_tests/05)
 
-任务存活 20 秒自行 return, host 在 FAST_LAUNCH 流 sync 后立即重发下一代。实测 120 秒 6 代, **换代空窗 avg 0.55ms / max 0.66ms**; 服务协议走 GM 标志位, 空窗期命令留在 GM 不丢, 只多等零点几毫秒。注意: 租期要留足余量 (20s < 28s), 且绝不能让任务自然超时 (后果见 1.2)。
+不希望修改运行时代码时, 可让任务存活 20 秒自行 return, host 在 FAST_LAUNCH 流 sync 后立即重发下一代。实测 120 秒 6 代, **换代空窗 avg 0.55ms / max 0.66ms**; 服务协议走 GM 标志位, 空窗期命令留在 GM 不丢, 只多等零点几毫秒。注意: 租期要留足余量 (20s < 28s), 且绝不能让任务自然超时 (后果见 1.2)。需要长期常驻时优先用 1.5 节的运行时 patch, 续租作为替代。
 
 ### 1.5 驱动修改可行性与运行时 patch (aicpu_tests/15, HDK 26.1.1 实测)
 
@@ -53,7 +53,35 @@
 
 rootfs 镜像尾部有 `VCHS` 头及 CMS detached signedData (SHA256, RSA-PSS, 华为证书链), 没有有效私钥就无法生成新的有效签名。不过官方 `pkcs-enable` 定义为 `0=使能验签 / 1=禁用验签`, 本机查询结果为 **Disable**, 即当前已关闭签名校验。因此签名不是绝对阻止修改 rootfs 的条件; 修改后的镜像能否直接启动仍需单独刷写验证, 不能仅凭存在 CMS 块下结论, 也不建议在未准备恢复手段时尝试。
 
-实际可用且不改镜像的做法是**运行时定点 patch**: 自定义 AICPU kernel 与监控线程同在一个 cust 进程, kernel 启动后用 `dlopen`/`dlsym`/`dladdr` 求该库基址, 核对导出符号偏移和原指令字, `mprotect` 临时放开对应文本页, 把 `0xca298` 的条件分支改为 `b 0xca220`, 再恢复 RX。这样只影响**当前 host 进程对应的 cust 调度进程**, 不写设备文件、不影响其它进程, 进程退出后自然消失。
+实际可用且不改镜像的做法是**运行时定点 patch**: 自定义 AICPU kernel 与监控线程同在一个 cust 进程, kernel 启动后用 `dlopen`/`dlsym`/`dladdr` 求该库基址, 核对导出符号偏移和原指令字, `mprotect` 临时放开对应文本页, 把 `0xca298` 的条件分支改为 `b 0xca220`, 再恢复 RX。这样只影响**当前 host 进程对应的 cust 调度进程**, 不写设备文件、不影响其它进程, 进程退出后自然消失。需要常驻时优先采用此方案, 续租作为替代。
+
+下面是与 aicpu_tests/15 实测一致的完整核心函数, 在常驻 AICPU kernel 入口调用一次即可。仅适用于 HDK 26.1.1, 符号偏移或原指令不一致时拒绝修改:
+
+```cpp
+#include <cstdint>
+#include <dlfcn.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+static bool disable_aicpu_task_watchdog() {
+    void* h = dlopen("libaicpu_custom_scheduler.so", RTLD_LAZY | RTLD_NOLOAD);
+    if (!h) return false;
+    void* sym = dlsym(h, "_ZN13AicpuSchedule22AicpuScheduleInterface18InitAICPUSchedulerEjiRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEjijb");
+    Dl_info info{};
+    if (!sym || dladdr(sym, &info) == 0) return false;
+    if ((uint64_t)sym - (uint64_t)info.dli_fbase != 0xaa0d8) return false;
+    volatile uint32_t* insn = (volatile uint32_t*)((uint8_t*)info.dli_fbase + 0xca298);
+    if (*insn != 0x54fffc43) return false; // b.lo 0xca220
+    uintptr_t page = (uintptr_t)insn & ~(uintptr_t)(getpagesize() - 1);
+    if (mprotect((void*)page, getpagesize(), PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return false;
+    *insn = 0x17ffffe2; // b 0xca220: 超时也继续巡检, 仅当前 cust 进程生效
+    __builtin___clear_cache((char*)insn, (char*)(insn + 1));
+    mprotect((void*)page, getpagesize(), PROT_READ | PROT_EXEC);
+    return true;
+}
+```
+
+patch 前必须保留版本检查, 不要把偏移当成跨版本常量。任务仍须实现 GM 停止标志和主动退出; host 异常退出时的自动清理见下条。
 
 安全约束与实测 (完整代码见 [aicpu_tests/15_watchdog_selfpatch](../aicpu_tests/15_watchdog_selfpatch)):
 
@@ -63,11 +91,11 @@ rootfs 镜像尾部有 `VCHS` 头及 CMS detached signedData (SHA256, RSA-PSS, �
 - 该方式只是跳过任务超时击杀, **不是取消任务**: 正常运行仍应实现 GM 停止标志和主动退出。若更看重不修改运行时代码, 用 1.4 节续租即可
 - **host 异常退出会自动清理, 不需要重启** (aicpu_tests/16): 任务 patch 后 host 用 `_Exit` 直接退出 (不写停止标志、不执行任何 ACL 清理), host 退出后第 4 秒 AICPU 占用仍为 14%, 第 10 秒已降为 0; 新进程随后提交任务成功。说明 host 进程退出导致设备句柄关闭后, 驱动/TS 会在数秒内清理对应 cust 进程和任务。应用层 GM 心跳仍可作为额外保险, 但不是避免永久烧核的唯一依赖
 
-## 2. 无法主动使用另一颗芯的内存
+## 2. 跨芯内存分配与保持
 
 ### 2.1 背景
 
-一张 Duo 卡两颗芯**共用一个设备 OS** (MemTotal = 两芯显存之和 94GB, 6 个 NUMA node: node0/1 = 两芯主池 ~42GB, node2/3 = 各 4GB p2p 预留, node4/5 = 各 432MB 系统区), GM 与 OS 内存同池 1:1 入账。物理上 CPU 访问对方芯内存的通路存在且可用, 但**所有"主动"使用它的手段都被堵死**。
+一张 Duo 卡两颗芯**共用一个设备 OS** (MemTotal = 两芯显存之和 94GB, 6 个 NUMA node: node0/1 = 两芯主池 ~42GB, node2/3 = 各 4GB p2p 预留, node4/5 = 各 432MB 系统区), GM 与 OS 内存同池 1:1 入账。物理上 CPU 访问对方芯内存的通路存在且可用, 但**直接解引用另一 device 的 GM 指针会挂死, 定向分配和长期保持也有严格限制**。
 
 ### 2.2 尝试过的方案与失败方式 (aicpu_tests/12, 13)
 
@@ -85,6 +113,7 @@ rootfs 镜像尾部有 `VCHS` 头及 CMS detached signedData (SHA256, RSA-PSS, �
 
 - **被动借用是正常功能**: 本芯内存紧张时 malloc 自动落到对面芯 (带宽打 6~8 折), 宽松后自动迁回, 全程无感 — 对"AICPU 自己的工作内存"这个用途反而省心
 - **需要稳定使用另一芯内存时用"保持本芯占满"方案** (aicpu_tests/17): host 先用 aclrtMalloc 吃满本芯 GM, AICPU 普通匿名 `mmap` 自然溢到 node1, 整个使用周期不释放占位, 最后先 `munmap` 远端再释放占位。对照日志: 释放后只剩 65536 页在 node1, 保持则初始/最终 N0/N1 完全不变。它不依赖 `mbind`/`mlock`/CPU 亲和性, 适合长期大缓冲; 缺点是会长期占着本芯 GM
+- **当前主场景不需要卡内跨芯通信**: 主要需求是 host 向多张 300I Duo 广播并收集结果, 同一张卡两个芯之间直接通信的收益有限。上述保持方案仅用于确需长期驻留另一芯大缓冲的场景, 不建议仅为卡内通信专门设计数据通路
 - **主动指定远端节点 / 两颗芯共享**: 上述 NUMA 定向接口均被 seccomp 禁止, 没有零成本方案, 别设计依赖它们的方案
 - 跨芯同步的实用通道是 **host 用 BAR MMIO 当中继** (core0 ↔ host ↔ core1 端到端往返 4.1µs, aicpu_tests/13 的 demo2), 跨芯数据仍走 DMA 经 host 中转; AICPU 在跨芯链路上帮不上忙
 
@@ -96,6 +125,7 @@ rootfs 镜像尾部有 `VCHS` 头及 CMS detached signedData (SHA256, RSA-PSS, �
 - 沙箱现状让它更没悬念: cust 进程连建线程/建文件/shm/mempolicy 都被 seccomp 禁了 (见第 1、2 节), 不存在暴露任务队列的可能
 - HCCL/MC2 在 910 系列上的"设备侧 AICPU 驱动任务"是华为固件特权代码的内部用法 (toolkit 里的 aicpu_hccl/aicpu_mc2 可证), 不对用户开放
 - **底层 HAL 复核 (HDK 26.1.1)**: `halSqTaskSend` 在设备库里就是 `NOT_SUPPORT` 桩 (`0xfd554: mov w0, #65534; ret`); host 实际走的 `halSqMemGet + halSqMsgSend` 路径在 cust 里能解析并进入, 但对 host 已存在的 stream SQ 返回 `cmdPtr=null` (SQ 内存未映射到 cust 进程), `TSDRV_FLAG_REUSE_SQ` 也失败于 `TsDrvGetSqDbMmap`。cust 持有的 fd 是 `/dev/npu_device_cust`, 不能替代普通 devdrv fd 完成 SQ 门铃映射; 再开 `devdrv_device0` 又是 EAGAIN。结论仍是不能从 AICPU 向 host 已建 stream 直接提交 AI Core 任务
+- **即使未来通过自定义普通进程实现卡内提交, 也不应把它当作延迟优化手段**: 卡内 GM doorbell 往返已有 **1.4~1.8µs**, 与 host 经 BAR MMIO 通知处于同一量级, 主要成本是缓存一致性传播和轮询, 不是 PCIe。卡内提交的价值只能是 host 解耦和独立运行, 而不是明显降低延迟
 - 注意测试判据: **空 target stream 的 sync 成功不能证明 NOP 已提交**, 必须同时检查发送函数确实执行、SQ slot 非空以及目标 stream 的完成状态; 本调查早期就出现过 `dlsym` 失败提前返回、空流 sync 造成的假阳性
 - 未尝试的邪路: kernel 里 open /dev 下的驱动节点直接打 ioctl — 无文档、跨驱动版本必碎, 不建议投入
 
