@@ -1,0 +1,50 @@
+#include "aicpu_api.h"
+#include "args.h"
+#include <ctime>
+#include <cstdint>
+#include <dlfcn.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+static inline uint64_t now_ns() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
+}
+
+__global__ __aicpu__ uint32_t selfpatch_kernel(PatchArgs args) {
+    volatile uint64_t* ctrl = args.ctrl;
+    uint64_t* st = args.status;
+    void* h = dlopen("libaicpu_custom_scheduler.so", RTLD_LAZY | RTLD_NOLOAD);
+    st[0] = (uint64_t)h;
+    if (!h) { AscendC::DataStoreBarrier(); return 2; }
+    void* sym = dlsym(h, "_ZN13AicpuSchedule22AicpuScheduleInterface18InitAICPUSchedulerEjiRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEjijb");
+    Dl_info info{};
+    int dr = dladdr(sym, &info);
+    st[1] = (uint64_t)sym;
+    st[2] = (uint64_t)info.dli_fbase;
+    st[3] = (uint64_t)dr;
+    if (!sym || dr == 0 || (uint64_t)sym - (uint64_t)info.dli_fbase != 0xaa0d8) { AscendC::DataStoreBarrier(); return 3; }
+    volatile uint32_t* insn = (volatile uint32_t*)((uint8_t*)info.dli_fbase + 0xca298);
+    st[4] = *insn;
+    if (*insn != 0x54fffc43) { AscendC::DataStoreBarrier(); return 4; } // b.lo 0xca220, 版本不匹配不写
+    uintptr_t page = (uintptr_t)insn & ~(uintptr_t)(getpagesize() - 1);
+    int mr = mprotect((void*)page, getpagesize(), PROT_READ | PROT_WRITE | PROT_EXEC);
+    st[5] = (uint32_t)mr;
+    if (mr != 0) { AscendC::DataStoreBarrier(); return 5; }
+    *insn = 0x17ffffe2; // b 0xca220: 超时也继续巡检, 仅作用于当前调度进程
+    __builtin___clear_cache((char*)insn, (char*)(insn + 1));
+    mprotect((void*)page, getpagesize(), PROT_READ | PROT_EXEC);
+    st[6] = *insn;
+    st[7] = now_ns();
+    AscendC::DataStoreBarrier();
+    uint64_t last_hb = 0;
+    for (;;) {
+        uint64_t t = now_ns();
+        if (t - last_hb > 100000000ull) { st[7] = t; AscendC::DataStoreBarrier(); last_hb = t; }
+        if (*ctrl == 1) break;
+    }
+    st[8] = now_ns();
+    AscendC::DataStoreBarrier();
+    return 0;
+}

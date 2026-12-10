@@ -60,7 +60,7 @@ CANN 9.0 的新 ASC 框架 (非传统 CpuKernel 自定义算子包那条路), �
 
 单个 AICPU 任务执行 **~28 秒**后, 设备侧 `aicpu_custom_scheduler` 的监控线程 (`aicpusd_monitor.cpp HandleTaskTimeout`) 会请求 tsdaemon **把整个 cust 调度进程杀掉**。计时、判定、击杀全部发生在卡上, 与宿主机无关。
 
-全部尝试过的绕法, **全部无效** (完整排查记录见 [310P-CPU-LIMITS.md](310P-CPU-LIMITS.md)):
+以下常规接口绕法全部无效 (完整排查记录见 [310P-CPU-LIMITS.md](310P-CPU-LIMITS.md)):
 
 | 手段 | 结果 |
 |---|---|
@@ -76,7 +76,9 @@ CANN 9.0 的新 ASC 框架 (非传统 CpuKernel 自定义算子包那条路), �
 - cust 进程重启期间 (观察到 15 秒量级), **新提交的 AICPU 任务被静默丢弃**: 不报错、永不执行, 对上层表现为任务"消失"
 - 副作用也有好处: 不依赖宿主机进程存活, host 崩了残留的自旋任务 28 秒内一定被清掉, 不会永久烧核
 
-**解法 = 续租 (aicpu_tests/05)**: 任务存活 20 秒自行 return, host 在 FAST_LAUNCH 流上 sync 后立即重发下一代。实测 120 秒 6 代, **换代空窗 avg 0.55ms / max 0.66ms**; 服务协议走 GM 标志位, 空窗期间命令留在 GM 里不丢, 只是响应多等零点几毫秒。任意时长的常驻服务实际可用。
+**解法一 = 续租 (aicpu_tests/05)**: 任务存活 20 秒自行 return, host 在 FAST_LAUNCH 流上 sync 后立即重发下一代。实测 120 秒 6 代, **换代空窗 avg 0.55ms / max 0.66ms**; 服务协议走 GM 标志位, 空窗期间命令留在 GM 里不丢, 只是响应多等零点几毫秒。任意时长的常驻服务实际可用。
+
+**解法二 = 当前进程运行时 patch (aicpu_tests/15, HDK 26.1.1 限定)**: 驱动包内的设备 rootfs 可提取, 已定位设备库的 `mov x20, #28` 和超时比较分支; rootfs 有 CMS 签名不能直接改包, 但 AICPU kernel 可在同一 cust 进程内用 `mprotect` 对该比较分支做版本校验后的定点 patch。实测 45 秒和 120 秒存活并正常退出, 详见 [310P-CPU-LIMITS.md](310P-CPU-LIMITS.md) 1.5 节。仍必须保留 GM 主动退出协议。
 
 ## 6. 停止语义 (aicpu_tests/03 abort 模式)
 
@@ -220,5 +222,6 @@ AICPU **不能**向 AI Core 提交任务 (下发链路全在 host runtime, 设�
 | [aicpu_tests/12_crossdie](../aicpu_tests/12_crossdie) | NUMA 拓扑 / 跨芯内存 (spill 落点+远端带宽) / 跨芯 GM 指针挂死复现 / SIGSEGV 捕获 |
 | [aicpu_tests/13_bridge](../aicpu_tests/13_bridge) | 远端页迁回验证 / cust 进程隔离与共享通道探测 (全禁) / core↔core 跨芯 host-BAR 中继 4.1µs |
 | [aicpu_tests/14_cpubench](../aicpu_tests/14_cpubench) | 单核纯算力 9 项 vs EPYC 9115 / 指针追逐缓存层级 / 分级读带宽 |
+| [aicpu_tests/15_watchdog_selfpatch](../aicpu_tests/15_watchdog_selfpatch) | 驱动 rootfs 看门狗指令定位 + 当前 cust 进程运行时定点 patch, 45/120 秒存活验证 |
 
 运行方式 (每个目录相同): `CANN_HOME` 指向新布局 CANN (默认 `/usr/local/Ascend/cann`), 可选 `CMAKE_BIN` 指定 cmake, 然后 `./compile.sh && ./run.sh`。各目录的 `run*.log` 是本次实测的原始输出。

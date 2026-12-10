@@ -34,13 +34,33 @@
 | 5 | `ACL_RT_LAUNCH_KERNEL_ATTR_TIMEOUT_US` 传极大值 | 照死 |
 | 6 | kernel 内 `pthread_create` 挂 detached 常驻线程, 任务本体秒退 (看门狗只盯任务) | **seccomp EPERM**, cust 进程沙箱禁止建线程 (fork 同理) |
 | 7 | 找编译期开关: `bisheng --help-hidden` 全部 aicpu 选项 | 没有任何 timeout 相关选项 |
-| 8 | 逆向找阈值来源: host 侧 `libhost_aicpu_scheduler.so` 的 AicpuMonitor 系列函数 | 全是空桩 (host 部署形态), 真实逻辑在设备侧固件二进制里, 宿主机文件系统拿不到, 无法确认阈值是否存在配置面。runtime 里的 RuntimeConfig.ini `default_task_exec_timeout` 是 XPU 专用路径, 与本卡无关 |
+| 8 | 逆向找阈值来源: host 侧 `libhost_aicpu_scheduler.so` 的 AicpuMonitor 系列函数 | 全是空桩 (host 部署形态), 真实逻辑在设备侧二进制里。后续已从驱动包的设备 rootfs 中提取到该二进制并找到硬编码阈值, 见 1.5 节 |
 
-结论: 当前版本下 ~28 秒是**用户态不可配置的硬限制**。
+结论: 常规 CANN/ACL 用户接口下 ~28 秒不可配置; 但可通过 1.5 节的运行时定点 patch 解除当前进程的限制。
 
 ### 1.4 可用方案: 续租 (aicpu_tests/05)
 
 任务存活 20 秒自行 return, host 在 FAST_LAUNCH 流 sync 后立即重发下一代。实测 120 秒 6 代, **换代空窗 avg 0.55ms / max 0.66ms**; 服务协议走 GM 标志位, 空窗期命令留在 GM 不丢, 只多等零点几毫秒。注意: 租期要留足余量 (20s < 28s), 且绝不能让任务自然超时 (后果见 1.2)。
+
+### 1.5 驱动修改可行性与运行时 patch (aicpu_tests/15, HDK 26.1.1 实测)
+
+驱动安装包确实包含完整的设备侧文件: `driver/device/filesystem-le.cpio.gz` 前 `0x2100` 字节是镜像头, 后面是 gzip + cpio rootfs; 其中有 `usr/lib64/libaicpu_custom_scheduler.so` 和 `var/aicpu_custom_scheduler`。宿主机 `.ko` 源码里只有镜像装载描述, 没有这套 AICPU 监控逻辑, 所以**只改宿主机内核模块无法实现**。
+
+对 HDK 26.1.1 的设备库反汇编定位到:
+
+- 虚拟地址/文件偏移 `0xab448`: `mov x20, #28`, 随后乘 tick 频率得到任务超时阈值 (另一分支为 60 秒), 这就是 28 秒的来源
+- `0xca298`: `b.lo 0xca220`, 比较 [当前时间 - 任务开始时间] 与阈值, 未超时则跳回继续巡检; 超时的路径会调用 `SendKillMsgToTsd`
+
+但**不能直接改 rootfs 后重新打包使用**: 镜像尾部有 `VCHS` 头及 CMS detached signedData (SHA256, RSA-PSS, 华为证书链)。没有有效私钥就无法为修改后的镜像生成有效签名; 是否能在某种启动配置下接受无签名镜像未做刷写验证, 不建议在生产卡上尝试。
+
+实际可用且不改镜像的做法是**运行时定点 patch**: 自定义 AICPU kernel 与监控线程同在一个 cust 进程, kernel 启动后用 `dlopen`/`dlsym`/`dladdr` 求该库基址, 核对导出符号偏移和原指令字, `mprotect` 临时放开对应文本页, 把 `0xca298` 的条件分支改为 `b 0xca220`, 再恢复 RX。这样只影响**当前 host 进程对应的 cust 调度进程**, 不写设备文件、不影响其它进程, 进程退出后自然消失。
+
+安全约束与实测 (完整代码见 [aicpu_tests/15_watchdog_selfpatch](../aicpu_tests/15_watchdog_selfpatch)):
+
+- 仅适用于上述精确版本; patch 前必须验证符号相对基址 `0xaa0d8`、原指令字 `0x54fffc43`, 不匹配则拒绝写
+- `mprotect` 没被 cust seccomp 禁止 (与 `pthread_create` 的 EPERM 不同); patch 后执行 `__builtin___clear_cache`
+- 原 `0x54fffc43` 改为 `0x17ffffe2` 后, 分别连续运行 45 秒和 **120 秒** (均远超 28 秒), 并通过 GM 标志正常退出; 原始输出见目录 `run.log` 和 `run_120.log`
+- 该方式只是跳过任务超时击杀, **不是取消任务**: 仍必须实现 GM 停止标志和主动退出, 否则 host 异常退出后可能残留烧核任务。若更看重不修改运行时代码, 用 1.4 节续租即可
 
 ## 2. 无法主动使用另一颗芯的内存
 
