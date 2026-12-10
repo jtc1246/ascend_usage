@@ -1,0 +1,180 @@
+#include "aicpu_api.h"
+#include "args.h"
+#include <ctime>
+#include <cstdio>
+#include <cstring>
+#include <cstdlib>
+#include <csignal>
+#include <csetjmp>
+#include <sched.h>
+#include <unistd.h>
+#include <sys/syscall.h>
+
+#define ESCAPE(p) asm volatile("" :: "r"(p) : "memory")
+
+static inline uint64_t now_ns() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
+}
+
+static sigjmp_buf G_jmp;
+static volatile int G_faulted = 0;
+
+static void segv_handler(int) {
+    G_faulted = 1;
+    siglongjmp(G_jmp, 1);
+}
+
+static char* cat_file(char* w, char* end, const char* path) { // 文件内容追加到文本缓冲
+    FILE* f = fopen(path, "r");
+    if (!f) return w;
+    w += snprintf(w, end - w, "--- %s\n", path);
+    char line[256];
+    while (fgets(line, sizeof(line), f) && end - w > 300) w += snprintf(w, end - w, "%s", line);
+    fclose(f);
+    return w;
+}
+
+__global__ __aicpu__ uint32_t x_kernel(XArgs args) {
+    uint64_t* o = args.out;
+    if (args.mode == 0) { // NUMA 拓扑写进 GM 文本缓冲, host 打印; o[15] 记进度阶段
+        char* w = (char*)args.ptr;
+        char* end = w + args.size - 1;
+        #define STAGE(x) do { o[15] = (x); AscendC::DataStoreBarrier(); } while (0)
+        STAGE(1);
+        w += snprintf(w, end - w, "aicpu 跑在 cpu%d\n", sched_getcpu());
+        STAGE(2);
+        w = cat_file(w, end, "/sys/devices/system/node/online");
+        STAGE(3);
+        for (int n = 0; n < 6; n++) {
+            char path[80];
+            snprintf(path, sizeof(path), "/sys/devices/system/node/node%d/meminfo", n);
+            FILE* g = fopen(path, "r");
+            STAGE(10 + n * 10);
+            if (!g) continue;
+            char line[256];
+            while (fgets(line, sizeof(line), g) && end - w > 300)
+                if (strstr(line, "MemTotal") || strstr(line, "MemFree")) w += snprintf(w, end - w, "%s", line);
+            STAGE(11 + n * 10);
+            fclose(g);
+            STAGE(12 + n * 10);
+        }
+        *w = 0;
+        STAGE(99);
+    }
+    if (args.mode == 1) { // 安全探测: SIGSEGV/SIGBUS 捕获下试读/试写
+        struct sigaction sa{}, old_segv{}, old_bus{};
+        sa.sa_handler = segv_handler;
+        sigemptyset(&sa.sa_mask);
+        o[4] = (uint64_t)(sigaction(SIGSEGV, &sa, &old_segv) == 0);
+        sigaction(SIGBUS, &sa, &old_bus);
+        G_faulted = 0;
+        o[0] = 0;
+        if (sigsetjmp(G_jmp, 1) == 0) {
+            uint64_t v = *(volatile uint64_t*)args.ptr;
+            ESCAPE(&v);
+            o[1] = v;
+            o[0] = 1; // 读成功
+        }
+        o[2] = 0;
+        if (!G_faulted && sigsetjmp(G_jmp, 1) == 0) {
+            *(volatile uint64_t*)(args.ptr + 64) = 0x5EED5EED5EED5EEDull;
+            o[2] = 1; // 写成功
+        }
+        o[3] = G_faulted;
+        sigaction(SIGSEGV, &old_segv, nullptr);
+        sigaction(SIGBUS, &old_bus, nullptr);
+    }
+    if (args.mode == 5) { // getcpu: 当前 cpu 和 NUMA node
+        unsigned cpu = ~0u, node = ~0u;
+        long r = syscall(168, &cpu, &node, nullptr);
+        o[0] = (uint64_t)r;
+        o[1] = cpu;
+        o[2] = node;
+    }
+    if (args.mode == 7) { // 大 malloc 溢到远端 node: 前后 MemFree 看落点 + 远端带宽
+        uint64_t frees0[2], frees1[2];
+        for (int n = 0; n < 2; n++) {
+            char path[80], line[256];
+            snprintf(path, sizeof(path), "/sys/devices/system/node/node%d/meminfo", n);
+            FILE* g = fopen(path, "r");
+            frees0[n] = 0;
+            if (g) {
+                while (fgets(line, sizeof(line), g))
+                    if (strstr(line, "MemFree")) { frees0[n] = strtoull(strchr(line, ':') + 1, nullptr, 10); break; }
+                fclose(g);
+            }
+        }
+        o[0] = frees0[0] >> 10; o[1] = frees0[1] >> 10; // MB
+        uint8_t* p = (uint8_t*)malloc(args.size);
+        ESCAPE(p);
+        o[6] = (p != nullptr);
+        if (p) {
+            memset(p, 0x42, args.size);
+            ESCAPE(p);
+            for (int n = 0; n < 2; n++) {
+                char path[80], line[256];
+                snprintf(path, sizeof(path), "/sys/devices/system/node/node%d/meminfo", n);
+                FILE* g = fopen(path, "r");
+                frees1[n] = 0;
+                if (g) {
+                    while (fgets(line, sizeof(line), g))
+                        if (strstr(line, "MemFree")) { frees1[n] = strtoull(strchr(line, ':') + 1, nullptr, 10); break; }
+                    fclose(g);
+                }
+            }
+            o[2] = frees1[0] >> 10; o[3] = frees1[1] >> 10;
+            uint64_t t0 = now_ns();
+            uint64_t* q = (uint64_t*)p;
+            uint64_t n8 = args.size / 8, acc = 0;
+            for (uint64_t i = 0; i < n8; i++) acc += q[i];
+            ESCAPE(&acc);
+            o[4] = args.size * 1000 / (now_ns() - t0); // 读 MB/s
+            o[7] = acc;
+            t0 = now_ns();
+            memset(p, 0x24, args.size);
+            ESCAPE(p);
+            o[5] = args.size * 1000 / (now_ns() - t0); // 写 MB/s
+            free(p);
+        }
+    }
+    if (args.mode == 3) {
+        for (uint64_t i = 0; i < args.size; i += 8) *(uint64_t*)(args.ptr + i) = 0xC0FFEE00ull + i;
+        ESCAPE(args.ptr);
+    }
+    if (args.mode == 40 || args.mode == 41) { // malloc 绑定到 node, 触碰+确认落点+读带宽
+        int node = (int)(args.mode - 40);
+        unsigned long mask = 1ul << node;
+        long r = syscall(237, 2, &mask, 64); // set_mempolicy(MPOL_BIND)
+        o[0] = (uint64_t)r;
+        uint8_t* p = (uint8_t*)malloc(args.size);
+        ESCAPE(p);
+        o[1] = (p != nullptr);
+        if (p) {
+            memset(p, 0x77, args.size);
+            ESCAPE(p);
+            for (int k = 0; k < 8; k++) { // 采样 8 个地址查实际落在哪个 node
+                int nd = -1;
+                syscall(236, &nd, 0, 0, p + k * (args.size / 8), 3); // get_mempolicy(MPOL_F_NODE|MPOL_F_ADDR)
+                o[2 + k] = (uint64_t)nd;
+            }
+            uint64_t t0 = now_ns();
+            uint64_t* q = (uint64_t*)p;
+            uint64_t n = args.size / 8, acc = 0;
+            for (uint64_t i = 0; i < n; i++) acc += q[i];
+            ESCAPE(&acc);
+            uint64_t dt = now_ns() - t0;
+            o[10] = args.size * 1000 / dt; // MB/s
+            o[11] = acc;
+            t0 = now_ns();
+            memset(p, 0x33, args.size);
+            ESCAPE(p);
+            o[12] = args.size * 1000 / (now_ns() - t0); // 写 MB/s
+            free(p);
+        }
+        syscall(237, 0, nullptr, 0); // 恢复 MPOL_DEFAULT
+    }
+    AscendC::DataStoreBarrier();
+    return 0;
+}

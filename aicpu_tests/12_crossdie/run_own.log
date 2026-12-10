@@ -1,0 +1,3 @@
+✅ dev0→本芯 buf0: 读=1 (值 a0a0a0a0a0a0a0a0) 写=1 fault=0 sync=0
+✅ 哨兵 (地址16): 读成功=0 fault=1 sync=0 (期望 读0 fault1)
+✅ own 完成

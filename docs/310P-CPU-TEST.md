@@ -29,7 +29,8 @@ CANN 9.0 的新 ASC 框架 (非传统 CpuKernel 自定义算子包那条路), �
 
 限制:
 
-- **不能自建线程**: kernel 里 `pthread_create` 被 seccomp 拒绝 (EPERM, aicpu_tests/04), fork 同理不用想
+- 文件读可用 (/proc、/sys 的 fopen/fgets 正常, 内存测试和 NUMA 测试都靠它); `sigaction` + `siglongjmp` 可用 (SIGSEGV 可捕获恢复)
+- **不能自建线程**: kernel 里 `pthread_create` 被 seccomp 拒绝 (EPERM, aicpu_tests/04), fork 同理不用想; `set_mempolicy`/`get_mempolicy` 同样被拦
 - 没有 blockIdx 之类的 API (`aicpu_api.h` 只有 printf / assert / DataStoreBarrier), 多实例用 GM 原子自增自行分工
 - malloc 的内存与 GM 同池 (见第 9 节), 余量 = 总池减去两芯已分配的 GM; 与 host 交换的大数据仍走入参 GM 指针
 
@@ -130,6 +131,21 @@ GM 标志位 ping-pong 实测 (双方都是裸 load/store 轮询):
 - **缺页 (首次触碰) ≈ 1.9 µs/页** (4KB, 含零填; 同页二次写只要 36ns, 无 THP 迹象) — 折合 **~0.5 ms/MB**: 新大缓冲第一次用很贵, 常驻服务的缓冲应启动时触碰预热
 - 并发分配: 7 实例同时 malloc(1M)+触碰+free, 单次 2.0 → 5.8 µs, 有竞争但可用
 
+### 9.1 NUMA 拓扑与跨芯内存 (aicpu_tests/12)
+
+设备 OS 有 6 个 NUMA node (online "0-5"), 对应两颗芯各三段:
+
+| node | 容量 | 归属 |
+|---|---|---|
+| 0 / 1 | 42.8 / 42.2 GB | 芯 0 / 芯 1 的主内存池 (GM 同池) |
+| 2 / 3 | 各 4 GB | 芯 0 / 芯 1 的 p2p-mem-cfg 预留区 (BAR 拷贝) |
+| 4 / 5 | 各 432 MB | 芯 0 / 芯 1 的系统区 |
+
+- **CPU 物理上可以用对方芯的内存**: 把芯 0 的 GM 吃光 (node0 MemFree 只剩 ~200MB) 后, dev0 任务 malloc 8GB 全部落到 node1 (对方芯, MemFree −8208MB), 读写正常 — **远端读 4.1 GB/s / 写 5.1 GB/s** (本地 6.7 / 23.6); 跨芯 CPU 互联真实存在, 虽然 DMA 层 P2P 是禁的 ([310P-PERFORMANCE.md](310P-PERFORMANCE.md) 第 6 节)
+- 但没有定向手段: `set_mempolicy`/`get_mempolicy` 被 seccomp 拦 (-1), 落点只能靠"本地吃光自动溢出"; malloc 默认本地优先
+- ⚠️ **绝对不要在 AICPU 任务里解引用另一个 device 的 GM 指针** (aclrtMalloc 的 VA 是按 device 的地址空间): 不是 SIGSEGV 而是**总线级挂死** — 任务永久卡住, 28 秒后看门狗杀进程, 一切连坐 (实测复现 3 次, 其中一次是缓冲误分配在对方芯上的乌龙)。SIGSEGV 捕获机制对普通野指针 (如地址 16) 工作正常, 对这种挂死无效
+- `sigaction` + `sigsetjmp/siglongjmp` 在 kernel 里可用, 可以把野指针访问变成可恢复错误
+
 ## 10. 工具链坑
 
 1. **非 kernel 函数里写 `delete` 会让 bisheng 直接段错误** (clang 插件 bug); 用 static 存储或放 kernel 函数内绕开
@@ -138,6 +154,7 @@ GM 标志位 ping-pong 实测 (双方都是裸 load/store 轮询):
 4. host 侧 `.asc` 链接数学函数要显式 `target_link_libraries(... m)`
 5. `aclrtSynchronizeStreamWithTimeout` 超时返回 507006/507046; `ACL_ERROR_WAIT_TIMEOUT` 宏在本版本头文件里不存在
 6. **-O2 会把 malloc+free 成对调用、写给死缓冲的 memset 整段消除** (最初内存测试全测出 0): 所有分配/触碰路径必须加逃逸屏障 `asm volatile("" :: "r"(p) : "memory")`, 或让数据真正流出到 out
+7. **`AscendC::printf` 的 `%s` 会把整行静默吞掉** (只支持数值类格式): 字符串内容要写进 GM 缓冲由 host 打印
 
 ## 11. 测试代码索引
 
@@ -154,5 +171,6 @@ GM 标志位 ping-pong 实测 (双方都是裸 load/store 轮询):
 | [aicpu_tests/09_clock](../aicpu_tests/09_clock) | 取时间速率 (clock_gettime/gettimeofday vDSO, cntvct_el0 直读) |
 | [aicpu_tests/10_submit](../aicpu_tests/10_submit) | 任务提交开销 5 种模式 (串行阻塞/7 流窗口/7 线程串行/单流狂发限池/7 线程狂发) |
 | [aicpu_tests/11_memory](../aicpu_tests/11_memory) | AICPU 侧内存: 1:1 验证 / GM 占满场景 / malloc 速度 / 缺页 / overcommit / 并发分配 |
+| [aicpu_tests/12_crossdie](../aicpu_tests/12_crossdie) | NUMA 拓扑 / 跨芯内存 (spill 落点+远端带宽) / 跨芯 GM 指针挂死复现 / SIGSEGV 捕获 |
 
 运行方式 (每个目录相同): `CANN_HOME` 指向新布局 CANN (默认 `/usr/local/Ascend/cann`), 可选 `CMAKE_BIN` 指定 cmake, 然后 `./compile.sh && ./run.sh`。各目录的 `run*.log` 是本次实测的原始输出。

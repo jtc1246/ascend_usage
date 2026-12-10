@@ -1,0 +1,4 @@
+ℹ️ 已吃掉 dev0 GM 52.0 GB
+node0 MemFree: 198 → 200 MB (减 -2), node1: 41522 → 33314 MB (减 8208)
+✅ malloc 8GB 成功=1, 读 4.14 GB/s, 写 5.12 GB/s (sync=0)
+✅ spill 完成
