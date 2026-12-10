@@ -55,6 +55,7 @@ export BUILD_DIR="$PWD/demos/build"
 - 宿主机运维清单: 重启/新卡接入的权限与 ECC 操作: [docs/HOST-OPS.md](docs/HOST-OPS.md) (每次重启后的权限设置可直接运行 [scripts/host_boot_setup.sh](scripts/host_boot_setup.sh))
 - 详细使用说明、关键实现和注意事项: [docs/CPP-DEVELOPMENT-GUIDE.md](docs/CPP-DEVELOPMENT-GUIDE.md)
 - 310P 性能特性与陷阱实测 (算力/带宽/延迟/mmad/ISA 静默坑/多卡): [docs/310P-PERFORMANCE.md](docs/310P-PERFORMANCE.md)
+- 310P 卡上 CPU (AI CPU) 实测 (提交任意 C++ 任务/并行模型/28s 看门狗/通信延迟/访存带宽): [docs/310P-CPU-TEST.md](docs/310P-CPU-TEST.md), 测试代码在 [aicpu_tests/](aicpu_tests)
 - 最终双 Device 运行记录: [logs/run-final-both-devices.log](logs/run-final-both-devices.log)
 - 第三方样例来源与许可说明: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 

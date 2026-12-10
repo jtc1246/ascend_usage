@@ -1,0 +1,40 @@
+#include "aicpu_api.h"
+#include "args.h"
+#include <ctime>
+
+static inline uint64_t now_ns() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
+}
+
+__global__ __aicpu__ uint32_t server_kernel(SrvArgs args) {
+    volatile int32_t* cmd = args.flags;
+    volatile int32_t* resp = args.flags + 16;
+    volatile int32_t* stop = args.flags + 32;
+    int32_t last = 0;
+    uint64_t served = 0, last_hb = 0;
+    for (;;) {
+        uint64_t t = now_ns();
+        if (t - last_hb > 100000000ull) {
+            args.status[0] = t;
+            args.status[1] = served;
+            AscendC::DataStoreBarrier();
+            last_hb = t;
+        }
+        if (args.use_civac) asm volatile("dc civac, %0" :: "r"((void*)stop) : "memory");
+        if (*stop == 1) break;
+        if (args.use_civac) asm volatile("dc civac, %0" :: "r"((void*)cmd) : "memory");
+        int32_t v = *cmd;
+        if (v != last) {
+            last = v;
+            *resp = v;
+            if (args.use_civac) asm volatile("dc cvac, %0" :: "r"((void*)resp) : "memory");
+            asm volatile("dsb st" ::: "memory");
+            served++;
+        }
+    }
+    args.status[1] = served;
+    AscendC::DataStoreBarrier();
+    return 0;
+}

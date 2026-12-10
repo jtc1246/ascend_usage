@@ -1,0 +1,31 @@
+#include "aicpu_api.h"
+#include "args.h"
+#include <ctime>
+
+static inline uint64_t now_ns() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
+}
+
+__global__ __aicpu__ uint32_t lease_kernel(LeaseArgs args) {
+    volatile uint64_t* ctrl = args.ctrl;
+    uint64_t* st = args.status;
+    uint64_t t_start = now_ns(), last_hb = 0;
+    st[1] = t_start;
+    st[3] = args.gen;
+    AscendC::DataStoreBarrier();
+    for (;;) {
+        uint64_t t = now_ns();
+        if (t - last_hb > 10000000ull) { // 10ms 心跳
+            st[0] = t;
+            AscendC::DataStoreBarrier();
+            last_hb = t;
+        }
+        if (t - t_start > args.lease_ns) break;
+        if (*ctrl == 1) break;
+    }
+    st[2] = now_ns();
+    AscendC::DataStoreBarrier();
+    return 0;
+}

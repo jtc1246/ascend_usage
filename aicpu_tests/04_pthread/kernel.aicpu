@@ -1,0 +1,50 @@
+#include "aicpu_api.h"
+#include "args.h"
+#include <ctime>
+#include <pthread.h>
+#include <sched.h>
+
+static inline uint64_t now_ns() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
+}
+
+static ResArgs G_args;
+
+static void* server_thread(void* p) {
+    ResArgs* args = (ResArgs*)p;
+    volatile uint64_t* ctrl = args->ctrl;
+    uint64_t* st = args->status;
+    uint64_t polls = 0, last_hb = 0;
+    st[3] = (uint64_t)sched_getcpu();
+    for (;;) {
+        uint64_t t = now_ns();
+        if (t - last_hb > 100000000ull) {
+            st[0] = t;
+            st[1] = polls;
+            AscendC::DataStoreBarrier();
+            last_hb = t;
+        }
+        uint64_t v = *ctrl;
+        polls++;
+        if (v == 1) break;
+    }
+    st[2] = now_ns();
+    AscendC::DataStoreBarrier();
+    return nullptr;
+}
+
+__global__ __aicpu__ uint32_t thread_kernel(ResArgs args) {
+    G_args = args; // 线程生命周期超过本任务, 参数存 static
+    pthread_t tid;
+    int r = pthread_create(&tid, nullptr, server_thread, &G_args);
+    if (r != 0) {
+        args.status[2] = 0xDEAD0000ull + (uint32_t)r;
+        AscendC::DataStoreBarrier();
+        return 0; // 返回 0 让 host 侧 sync 正常, 错误码经 status 带出
+    }
+    pthread_detach(tid);
+    AscendC::printf("aicpu: 常驻线程已创建, 任务返回\n");
+    return 0;
+}

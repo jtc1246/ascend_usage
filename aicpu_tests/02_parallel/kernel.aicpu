@@ -1,0 +1,25 @@
+#include "aicpu_api.h"
+#include "args.h"
+#include <ctime>
+#include <sched.h>
+
+static inline uint64_t now_ns() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
+}
+
+__global__ __aicpu__ uint32_t work_kernel(WorkArgs args) {
+    uint64_t idx = __atomic_fetch_add(args.counter, 1ull, __ATOMIC_SEQ_CST);
+    WorkSlot* s = &args.slots[idx];
+    s->cpu = (uint64_t)sched_getcpu();
+    s->t0 = now_ns();
+    uint64_t x = 0x9E3779B97F4A7C15ull + idx;
+    for (uint64_t i = 0; i < args.iters; i++) { // xorshift 纯算力负载
+        x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+    }
+    s->sink = x;
+    s->t1 = now_ns();
+    AscendC::DataStoreBarrier();
+    return 0;
+}

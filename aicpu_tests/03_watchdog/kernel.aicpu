@@ -1,0 +1,32 @@
+#include "aicpu_api.h"
+#include "args.h"
+#include <ctime>
+
+static inline uint64_t now_ns() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
+}
+
+__global__ __aicpu__ uint32_t resident_kernel(ResArgs args) {
+    volatile uint64_t* ctrl = args.ctrl;
+    uint64_t* st = args.status;
+    uint64_t polls = 0, last_hb = 0;
+    for (;;) {
+        uint64_t t = now_ns();
+        if (t - last_hb > 100000000ull) { // 每 100ms 更新心跳
+            st[0] = t;
+            st[1] = polls;
+            AscendC::DataStoreBarrier();
+            last_hb = t;
+        }
+        if (args.use_civac) asm volatile("dc civac, %0" :: "r"(ctrl) : "memory");
+        uint64_t v = *ctrl;
+        polls++;
+        if (v == 1) break;
+    }
+    st[2] = now_ns();
+    st[3] = polls;
+    AscendC::DataStoreBarrier();
+    return 0;
+}

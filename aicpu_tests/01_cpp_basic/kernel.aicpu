@@ -1,0 +1,81 @@
+#include "aicpu_api.h"
+#include "args.h"
+#include <vector>
+#include <unordered_map>
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <ctime>
+#include <unistd.h>
+#include <sched.h>
+
+static inline uint64_t now_ns() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
+}
+
+static uint64_t fib(uint64_t n) {
+    if (n < 2) return n;
+    return fib(n - 1) + fib(n - 2);
+}
+
+__global__ __aicpu__ uint32_t cpp_basic_kernel(TestArgs args) {
+    TestOut* o = args.out;
+    uint64_t t0 = now_ns();
+    uint64_t collatz_sum = 0; // 复杂分支+循环
+    for (uint64_t n = 1; n <= 100000; n++) {
+        uint64_t x = n, steps = 0;
+        while (x != 1) {
+            if (x & 1) x = 3 * x + 1;
+            else x >>= 1;
+            steps++;
+        }
+        collatz_sum += steps;
+    }
+    o->u[0] = collatz_sum;
+    std::vector<uint32_t> v;
+    v.reserve(1000);
+    for (uint32_t i = 0; i < 1000000; i++) v.push_back(i * 2654435761u); // 动态扩容
+    std::sort(v.begin(), v.end());
+    uint64_t vsum = 0;
+    for (size_t i = 0; i < v.size(); i += 97) vsum += v[i];
+    o->u[1] = vsum;
+    std::unordered_map<uint32_t, uint32_t> m;
+    for (uint32_t i = 0; i < 200000; i++) m[i * 2654435761u] = i;
+    uint64_t msum = 0;
+    for (uint32_t i = 0; i < 200000; i += 3) msum += m[i * 2654435761u];
+    o->u[2] = msum;
+    size_t big_sz = 64ull << 20;
+    uint8_t* big = new (std::nothrow) uint8_t[big_sz];
+    o->u[8] = (big != nullptr);
+    uint64_t csum = 0;
+    if (big) {
+        memset(big, 0xA5, big_sz);
+        for (size_t i = 0; i < big_sz; i += 4096) big[i] = (uint8_t)(i >> 12);
+        for (size_t i = 0; i < big_sz; i += 4096) csum += big[i];
+        delete[] big;
+    }
+    o->u[3] = csum;
+    double s = 0;
+    for (int i = 0; i < 100000; i++) s += sin(i * 0.001) + cos(i * 0.0005);
+    o->d[0] = s;
+    o->u[7] = fib(30);
+    o->u[5] = (uint64_t)sysconf(_SC_NPROCESSORS_ONLN);
+    o->u[6] = (uint64_t)sched_getcpu();
+    o->u[4] = now_ns() - t0;
+    AscendC::DataStoreBarrier();
+    AscendC::printf("aicpu: 全部计算完成, 耗时 %lu us, nproc=%lu, cpu=%lu\n",
+                    o->u[4] / 1000, o->u[5], o->u[6]);
+    return 0;
+}
+
+__global__ __aicpu__ uint32_t probe_kernel(ProbeArgs args) {
+    uint64_t idx = __atomic_fetch_add(&args.slots[0], 1ull, __ATOMIC_SEQ_CST);
+    uint64_t t0 = now_ns();
+    while (now_ns() - t0 < 100000000ull) { } // 自旋 100ms, 用于观察多调用是否重叠
+    args.slots[2 + idx * 2] = t0;
+    args.slots[3 + idx * 2] = now_ns();
+    AscendC::DataStoreBarrier();
+    return 0;
+}

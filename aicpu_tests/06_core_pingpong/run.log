@@ -1,0 +1,3 @@
+✅ use_civac=1: 20000 轮 ping-pong, 平均往返 1449 ns, 最小 1224 ns, 最大 32917 ns
+✅ use_civac=0: 20000 轮 ping-pong, 平均往返 1789 ns, 最小 1145 ns, 最大 12839 ns
+✅ 完成

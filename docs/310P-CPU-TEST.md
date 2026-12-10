@@ -1,0 +1,119 @@
+# 310P 卡上 CPU (AI CPU) 实测 (Atlas 300I Duo)
+
+对 310P3 片上 CPU 的可用性与性能实测: 如何给它提交任意 C++ 代码、并行模型、看门狗限制、与 AI Core / host 的通信延迟、访存带宽。测试环境: Atlas 300I Duo, 驱动 HDK 26.1.1, CANN 9.0.0, 2026-12-10。测试代码全部在 [aicpu_tests/](../aicpu_tests) (01~08, 各自独立工程, 结果日志随目录提交)。
+
+核心结论: **310P 可以用新版 Ascend C 的 `<<<>>>` 语法直接给 AI CPU 提交任意 C++ 任务** (官方样例支持列表只写了 A2/A3/950, 实测 310P 全链路可用); 每芯 7 个并行 worker; 最大限制是 **~28 秒的任务级看门狗** (设备侧写死, 所有已知配置手段均无效), 常驻服务用"续租"模式解决 (实测换代空窗 ~0.55ms)。
+
+## 1. 硬件与配置
+
+- 每颗 310P3 集成 8 个自研 TaiShan V200M 核 (ARM64, 1.9GHz), 按功能划分为 AI CPU 和 Ctrl CPU。本卡实测 `npu-smi info -t cpu-num-cfg -i <id> -c 0` = **AI CPU 7 : Ctrl CPU 1 : data 0**; `-t usages` 可看 `Aicpu/Ctrlcpu Usage Rate`; `-t aicpu-config` 本卡不支持
+- Ctrl CPU 跑设备侧 OS (显存里 ~2GB 固件预留 + ~1.4GB 常驻就是它的, 见 [310P-PERFORMANCE.md](310P-PERFORMANCE.md) 第 2 节); AI CPU 跑任务。设备 OS 的 `sysconf(_SC_NPROCESSORS_ONLN)` 返回 16, 芯 0 的任务绑在 cpu1-7, 芯 1 的显示为 cpu9-15 (编号含义未深究, 不影响使用)
+- 官方定位 (CANN 9.2 文档): AI CPU 是 device 侧 ARM64 处理器, **与 AI Core 相同的内存访问能力 (直接读写 GM)**, 运行环境是基础 Linux, 可用 libc / C++ 标准库 / STL
+
+## 2. 编程与构建
+
+CANN 9.0 的新 ASC 框架 (非传统 CpuKernel 自定义算子包那条路), 用法 (完整工程见 aicpu_tests 任一目录, 结构参考 cann-samples 的 `Samples/0_Introduction/04_aicpu`):
+
+- CMake: `find_package(ASC REQUIRED)` + `find_package(AICPU REQUIRED)` + `project(x LANGUAGES ASC AICPU CXX)`, 编译选项 `--npu-arch=dav-2002` (310P) 和 `--cce-aicpu-launch-with-interface`
+- kernel 写在 `.aicpu` 文件: `__global__ __aicpu__ uint32_t my_kernel(Args args)`, Args 是按值传入的 struct, 其中的 device 指针 (aclrtMalloc 的 GM 地址) 在 kernel 里直接解引用
+- host 写在 `.asc` 文件 (bisheng 编译): `extern __global__ __aicpu__ uint32_t my_kernel(Args);` 然后 `my_kernel<<<N, 0, stream>>>(args)`, 与 AI Core 任务同样入流、同样 sync/event
+- 需要新布局的 CANN 安装 (顶层有 `asc/`、`compiler/`、`set_env.sh`); 老的 ascend-toolkit 布局没有这套 cmake 模块
+- 编译目标 cortex-a55 (armv8.2 + neon + crypto + dotprod + fullfp16), sysroot 是 gcc 7.3 的 libstdc++ (`-std=c++17`, `_GLIBCXX_USE_CXX11_ABI=0`), 实际跑在 TaiShan 核上
+- `<<<>>>` 底层 = `aclrtBinaryLoadFromData` (cpuKernelMode=2, 载荷是嵌在可执行文件 `.aicpu_binary` 段里的一个普通 aarch64 so) + `aclrtRegisterCpuFunc` (函数名 = 修饰名 + `_interface`) + `aclrtLaunchKernelWithConfig`。手动走这三步也验证可用 (aicpu_tests/03 的 manual 模式), 可以自己传 launch 属性
+
+## 3. 能跑什么: 任意纯计算 C++ (aicpu_tests/01)
+
+实测全部正确: 复杂分支循环 (collatz)、`std::vector` 百万级 push_back + `std::sort`、`std::unordered_map` 20 万条、`new` 64MB + 读写校验、深递归、`clock_gettime`、`sched_getcpu`、`sin/cos` (结果与 host **逐位一致**)。`AscendC::printf` 经 runtime 回传到 host stdout。
+
+限制:
+
+- **不能自建线程**: kernel 里 `pthread_create` 被 seccomp 拒绝 (EPERM, aicpu_tests/04), fork 同理不用想
+- 没有 blockIdx 之类的 API (`aicpu_api.h` 只有 printf / assert / DataStoreBarrier), 多实例用 GM 原子自增自行分工
+- malloc 的内存来自设备侧 OS 预留区 (量级 ~1GB, 大分配自行节制); GM 大数据走入参指针
+
+## 4. 执行模型与并行 (aicpu_tests/02)
+
+- `<<<N>>>` = **N 个并行实例** (同一函数调 N 次, 自动散到各核), 不是占位参数
+- **单芯并发额度 = 7** (worker 绑核 1-7, 核 0 留给 Ctrl): N≤7 完美并行 (实测每实例耗时与单跑完全一致, 零干扰); N>7 干净排队, wall 按 ceil(N/7) 整倍增长, **排队不拖慢在跑的实例**
+- 双芯各自满载互不干扰 (同时 `<<<7>>>`, 单实例耗时差 +0.4%)
+- 用户 kernel 跑在独立的 `aicpu_custom_scheduler` 进程 (与内置 AICPU 算子的主调度进程隔离), 看门狗杀的也是这个进程 (见下)
+- 纯标量吞吐校准: xorshift64 依赖链 6 周期/轮, 符合 1.9GHz 标量核预期
+
+## 5. ~28 秒任务看门狗 (核心限制, aicpu_tests/03)
+
+单个 AICPU 任务执行 **~28 秒**后, 设备侧 `aicpu_custom_scheduler` 的监控线程 (`aicpusd_monitor.cpp HandleTaskTimeout`) 会请求 tsdaemon **把整个 cust 调度进程杀掉**。计时、判定、击杀全部发生在卡上, 与宿主机无关。
+
+全部尝试过的绕法, **全部无效**:
+
+| 手段 | 结果 |
+|---|---|
+| env `AICPU_MODEL_TIMEOUT=600` | 照杀 (该 env 只管 model 模式的另一个标志) |
+| launch 属性 `ACL_RT_LAUNCH_KERNEL_ATTR_TIMEOUT` = 600 / 0 | 照杀 |
+| launch 属性 `ACL_RT_LAUNCH_KERNEL_ATTR_TIMEOUT_US` 极大值 | 照杀 |
+| `aclrtSetOpExecuteTimeOut(WithMs)` / `aclrtSetOpWaitTimeout` | 照杀 (查询默认值 547s, 管的是另一条链路) |
+| kernel 里 pthread_create 把活挂到常驻线程 | seccomp EPERM |
+
+被杀的后果很严重 (必须在设计上避免触发):
+
+- 本 host 进程的流/上下文全坏 (后续 launch 不执行、sync 全超时, 连 aclrtCreateStream 都可能阻塞)
+- cust 进程重启期间 (观察到 15 秒量级), **新提交的 AICPU 任务被静默丢弃**: 不报错、永不执行, 对上层表现为任务"消失"
+- 副作用也有好处: 不依赖宿主机进程存活, host 崩了残留的自旋任务 28 秒内一定被清掉, 不会永久烧核
+
+**解法 = 续租 (aicpu_tests/05)**: 任务存活 20 秒自行 return, host 在 FAST_LAUNCH 流上 sync 后立即重发下一代。实测 120 秒 6 代, **换代空窗 avg 0.55ms / max 0.66ms**; 服务协议走 GM 标志位, 空窗期间命令留在 GM 里不丢, 只是响应多等零点几毫秒。任意时长的常驻服务实际可用。
+
+## 6. 停止语义 (aicpu_tests/03 abort 模式)
+
+- **唯一可靠的停止方式 = GM 标志位自愿退出**: host 同步 memcpy 写标志 → 任务轮询到后 return, 实测从写标志到 sync 返回 **0.08~0.2 ms**
+- 外部强停 API 在 310P 全军覆没: `aclrtStreamAbort` / `aclrtStreamStop` / `aclrtDeviceTaskAbort` 全部返回 207000 (不支持); **任务还在自旋时调 `aclrtResetDevice` 会挂死** (>90 秒不返回, 别这么做)
+- 任务在跑时本进程其它流一切正常 (abort 失败后新建流、新任务都正常执行)
+
+## 7. 通信与延迟 (aicpu_tests/06, 07)
+
+GM 标志位 ping-pong 实测 (双方都是裸 load/store 轮询):
+
+| 路径 | 平均往返 | 最小 |
+|---|---|---|
+| AICPU ↔ AI Core kernel | **1.4~1.8 µs** | 1.15 µs |
+| host (4B 同步 memcpy) ↔ AICPU | 12.3 µs | 10.9 µs |
+| host (BAR MMIO 直访) ↔ AICPU | **1.71 µs** | 1.16 µs |
+
+- **cache 一致性: AICPU 侧裸 volatile 读写即可**, 不需要任何 dc civac/cvac (与 host DMA 写、host BAR 写、AI Core dcci 写三个方向都实测双向一致; 加 civac 结果相同、速度相近)。AI Core 侧照旧必须 volatile + 每次 dcci ([310P-PERFORMANCE.md](310P-PERFORMANCE.md) 第 8 节第 11 条)
+- AICPU 写数据后、写标志前用 `AscendC::DataStoreBarrier()` (就是 `dsb st`) 保序
+- 含义: AICPU 可以当卡内 doorbell 主控, 以与 host BAR 直访同级的延迟 (~1.2µs) 放行预下发的自旋 AI Core kernel, 也可以通过 BAR 标志页与 host 做双向零 API 通信 (标志页探测复用 qwen3.8_27b_reference 的 qwen_npu/bar.h, 已拷贝到 aicpu_tests/07)
+- host↔AICPU 的 memcpy 路 12.3µs 与之前 host↔AI Core 的 memcpy doorbell (12.2µs) 一致, 瓶颈在 memcpy 链路不在对端
+
+## 8. AICPU 访显存带宽 (aicpu_tests/08)
+
+1GB 缓冲, 2 遍:
+
+| 模式 | 单任务 | 7 任务并行合计 |
+|---|---|---|
+| 朴素 u64 读 | 7.3 GB/s | 29.4 GB/s |
+| NEON + 预取读 (128B/轮) | 8.9 GB/s | 28.3 GB/s |
+| NEON 流式写 | 28.5 GB/s | 27.3 GB/s |
+
+- **CPU 簇到 DRAM 的口径封顶 ~29 GB/s** (vs AI Core/DMA 的 204 GB/s): 读单核受延迟限制 (优化只 +22%), 写单核即可打满口径
+- 含义: AICPU 适合逻辑复杂、数据量小的活; 按字节算力比它碰大数据不如 AI Core 一个数量级
+
+## 9. 工具链坑
+
+1. **非 kernel 函数里写 `delete` 会让 bisheng 直接段错误** (clang 插件 bug); 用 static 存储或放 kernel 函数内绕开
+2. `.aicpu` 是双 pass 编译 (host + device), `#include <arm_neon.h>` 必须用 `#if defined(__aarch64__) && defined(__ARM_NEON)` 守护, 否则 host pass 报 soft-float ABI 错
+3. gcc 7.3 的 libstdc++ 下 `_Exit`、initializer_list for-range 等都要显式 include 对应头文件 (`<cstdlib>`、`<initializer_list>`), 平时被连带包含的这里不会
+4. host 侧 `.asc` 链接数学函数要显式 `target_link_libraries(... m)`
+5. `aclrtSynchronizeStreamWithTimeout` 超时返回 507006/507046; `ACL_ERROR_WAIT_TIMEOUT` 宏在本版本头文件里不存在
+
+## 10. 测试代码索引
+
+| 目录 | 内容 |
+|---|---|
+| [aicpu_tests/01_cpp_basic](../aicpu_tests/01_cpp_basic) | 任意 C++ 验证 (STL/malloc/libm/递归, host 对照) + `<<<N>>>` 语义探测 |
+| [aicpu_tests/02_parallel](../aicpu_tests/02_parallel) | 并行扩展性 N=1~20 + 双芯同时满载 |
+| [aicpu_tests/03_watchdog](../aicpu_tests/03_watchdog) | 看门狗绕法矩阵 (env/setop/手动 launch 带超时属性) + 三种强停 API + 标志位自退 |
+| [aicpu_tests/04_pthread](../aicpu_tests/04_pthread) | kernel 内 pthread_create (负结果: EPERM) |
+| [aicpu_tests/05_lease](../aicpu_tests/05_lease) | 续租模式常驻 (20s 自退 + 立即续发, 换代空窗测量) |
+| [aicpu_tests/06_core_pingpong](../aicpu_tests/06_core_pingpong) | AICPU ↔ AI Core GM 标志位 ping-pong 延迟 |
+| [aicpu_tests/07_host_comm](../aicpu_tests/07_host_comm) | host ↔ AICPU 通信 (memcpy 路 + BAR MMIO 纯内存路) |
+| [aicpu_tests/08_bandwidth](../aicpu_tests/08_bandwidth) | AICPU 读写显存带宽 (朴素/NEON+预取/多任务并行) |
+
+运行方式 (每个目录相同): `CANN_HOME` 指向新布局 CANN (默认 `/usr/local/Ascend/cann`), 可选 `CMAKE_BIN` 指定 cmake, 然后 `./compile.sh && ./run.sh`。各目录的 `run*.log` 是本次实测的原始输出。

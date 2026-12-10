@@ -1,0 +1,14 @@
+== 阶段A: 单芯 (device 0) 并行扩展性, 每实例 300000000 次 xorshift ==
+A N= 1: wall=   948.6ms 单实例 avg=   948.6 min=   948.6 max=   948.6ms, cpu分布: 3
+A N= 2: wall=   949.2ms 单实例 avg=   949.1 min=   949.0 max=   949.2ms, cpu分布: 6 5
+A N= 4: wall=   949.1ms 单实例 avg=   948.9 min=   948.7 max=   949.1ms, cpu分布: 4 7 2 1
+A N= 7: wall=   949.2ms 单实例 avg=   949.0 min=   948.7 max=   949.2ms, cpu分布: 3 6 7 5 4 1 2
+A N= 8: wall=  1897.2ms 单实例 avg=   948.9 min=   948.5 max=   949.2ms, cpu分布: 6 5 7 3 4 1 2 3
+A N=12: wall=  1898.1ms 单实例 avg=   948.8 min=   948.6 max=   949.1ms, cpu分布: 3 5 7 6 4 1 2 3 1 2 4 5
+A N=14: wall=  1898.4ms 单实例 avg=   948.9 min=   948.6 max=   949.3ms, cpu分布: 3 5 6 4 7 1 2 1 3 2 5 7 6 4
+A N=16: wall=  2845.7ms 单实例 avg=   948.8 min=   948.5 max=   949.1ms, cpu分布: 3 6 5 7 4 1 2 3 1 2 4 5 6 7 2 1
+A N=20: wall=  2847.6ms 单实例 avg=   949.0 min=   948.6 max=   949.3ms, cpu分布: 3 6 5 7 4 1 2 1 2 3 5 4 7 6 1 2 3 5 4 7
+== 阶段B: 双芯同时 <<<7>>> (device 0 + device 1) ==
+B-dev0 N= 7: wall=   949.4ms 单实例 avg=   949.1 min=   948.9 max=   949.4ms, cpu分布: 5 6 7 4 1 2 3
+B-dev1 N= 7: wall=   971.8ms 单实例 avg=   952.8 min=   949.4 max=   971.8ms, cpu分布: 13 12 15 14 10 9 11
+✅ 完成

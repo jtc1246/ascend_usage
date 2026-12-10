@@ -1,0 +1,8 @@
+== 模式 manual, 目标存活 90 秒 (AICPU_MODEL_TIMEOUT=未设置) ==
+ℹ️ BinaryLoadFromData(cpuKernelMode=2) = 0
+ℹ️ 手动 launch 成功 (TIMEOUT=600s)
+ℹ️ t=1s 心跳=259177976692614 (在涨)
+ℹ️ t=2s 心跳=259179076692979 (在涨)
+ℹ️ t=15s 心跳=259192076697286 (在涨)
+❌ t=29s 心跳停止, 任务被杀
+❌ 模式 manual 失败 (r=1)

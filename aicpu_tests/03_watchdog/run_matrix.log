@@ -1,0 +1,36 @@
+######## 1. env AICPU_MODEL_TIMEOUT=600
+== 模式 plain, 目标存活 45 秒 (AICPU_MODEL_TIMEOUT=600) ==
+ℹ️ t=1s 心跳=259364833397313 (在涨)
+ℹ️ t=2s 心跳=259365833397653 (在涨)
+ℹ️ t=15s 心跳=259378833401543 (在涨)
+❌ t=29s 心跳停止, 任务被杀 (曾经在跑)
+❌ 模式 plain 失败 (r=1)
+######## 2. setop
+== 模式 setop, 目标存活 45 秒 (AICPU_MODEL_TIMEOUT=未设置) ==
+ℹ️ SetOpExecuteTimeOutWithMs(600000)=0 SetOpWaitTimeout(600)=0
+ℹ️ t=1s 心跳=0 (停了)
+ℹ️ t=2s 心跳=0 (停了)
+ℹ️ t=15s 心跳=0 (停了)
+❌ t=16s 心跳 15 秒内未启动
+❌ 模式 setop 失败 (r=3)
+######## 3. manual timeout=0
+== 模式 manual, 目标存活 45 秒 (AICPU_MODEL_TIMEOUT=未设置) ==
+ℹ️ BinaryLoadFromData(cpuKernelMode=2) = 0
+ℹ️ 使用 TIMEOUT 属性 = 0 秒
+ℹ️ 手动 launch 返回 0
+ℹ️ t=1s 心跳=259420887232356 (在涨)
+ℹ️ t=2s 心跳=259421887232721 (在涨)
+ℹ️ t=15s 心跳=259434887236872 (在涨)
+❌ t=29s 心跳停止, 任务被杀 (曾经在跑)
+❌ 模式 manual 失败 (r=1)
+######## 4. manualus
+== 模式 manualus, 目标存活 45 秒 (AICPU_MODEL_TIMEOUT=未设置) ==
+ℹ️ BinaryLoadFromData(cpuKernelMode=2) = 0
+ℹ️ 使用 TIMEOUT_US 属性 (极大值)
+ℹ️ 手动 launch 返回 0
+ℹ️ t=1s 心跳=0 (停了)
+ℹ️ t=2s 心跳=0 (停了)
+ℹ️ t=15s 心跳=0 (停了)
+❌ t=16s 心跳 15 秒内未启动
+❌ 模式 manualus 失败 (r=3)
+######## 矩阵结束

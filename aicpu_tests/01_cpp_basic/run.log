@@ -1,0 +1,15 @@
+aicpu: 全部计算完成, 耗时 228545 us, nproc=16, cpu=3
+✅ collatz: device=10753840 host=10753840
+✅ vector+sort: device=22139925198817 host=22139925198817
+✅ unordered_map: device=6666633333 host=6666633333
+✅ malloc(64MB)成功: device=1 host=1
+✅ malloc校验和: device=2088960 host=2088960
+✅ fib(30): device=832040 host=832040
+✅ sin/cos: device=-386.797880430404 host=-386.797880430404 相对差=0.00e+00
+ℹ️ aicpu 内核耗时 228.5 ms, 设备侧可见 CPU 数=16, 跑在 cpu3
+ℹ️ probe <<<4>>> 实际调用次数 = 4
+ℹ️   调用0: 开始 +0.0ms 结束 +100.0ms
+ℹ️   调用1: 开始 +0.0ms 结束 +100.0ms
+ℹ️   调用2: 开始 +0.0ms 结束 +100.0ms
+ℹ️   调用3: 开始 +0.0ms 结束 +100.0ms
+✅ 全部 PASS

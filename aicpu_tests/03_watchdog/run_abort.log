@@ -1,0 +1,15 @@
+== 模式 abort_dta, 目标存活 90 秒 (AICPU_MODEL_TIMEOUT=未设置) ==
+ℹ️ 任务在跑 (心跳=259648424328389)
+ℹ️ abort_dta 返回 207000, 耗时 0.21 ms
+ℹ️ 停止后 sync 返回 507046
+✅ 健康检查: 建流=0 新任务=0
+exit=0
+== 模式 abort_stop, 目标存活 90 秒 (AICPU_MODEL_TIMEOUT=未设置) ==
+ℹ️ 任务在跑 (心跳=259660969669180)
+ℹ️ abort_stop 返回 207000, 耗时 0.27 ms
+ℹ️ 停止后 sync 返回 507046
+✅ 健康检查: 建流=0 新任务=0
+exit=0
+== 模式 abort_reset, 目标存活 90 秒 (AICPU_MODEL_TIMEOUT=未设置) ==
+ℹ️ 任务在跑 (心跳=259673972447419)
+exit=137

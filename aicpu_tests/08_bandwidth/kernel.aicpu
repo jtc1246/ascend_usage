@@ -1,0 +1,90 @@
+#include "aicpu_api.h"
+#include "args.h"
+#include <ctime>
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#define HAS_NEON 1
+#else
+#define HAS_NEON 0
+#endif
+
+static inline uint64_t now_ns() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
+}
+
+__global__ __aicpu__ uint32_t bw_kernel(BwArgs args) {
+    uint64_t idx = __atomic_fetch_add(args.counter, 1ull, __ATOMIC_SEQ_CST);
+    uint64_t slice = args.bytes / args.ninst;
+    uint8_t* my = args.buf + idx * slice;
+    BwSlot* s = &args.slots[idx];
+    uint64_t sink = 0;
+    if (idx == 0) AscendC::printf("aicpu bw: 设备侧 NEON 编译状态 = %d\n", (int)HAS_NEON);
+    s->t0 = now_ns();
+    for (uint64_t r = 0; r < args.reps; r++) {
+        if (args.mode == 0) {
+            uint64_t* p = (uint64_t*)my;
+            uint64_t n = slice / 8, acc = 0;
+            for (uint64_t i = 0; i < n; i++) acc += p[i];
+            sink += acc;
+        }
+#if HAS_NEON
+        if (args.mode == 1) {
+            uint8_t* p = my;
+            uint8_t* end = my + slice;
+            uint64x2_t a0 = vdupq_n_u64(0), a1 = vdupq_n_u64(0), a2 = vdupq_n_u64(0), a3 = vdupq_n_u64(0);
+            for (; p < end; p += 128) { // 每轮 128B, 预取 512B 之后
+                __builtin_prefetch(p + 512, 0, 0);
+                a0 = veorq_u64(a0, vld1q_u64((uint64_t*)(p + 0)));
+                a1 = veorq_u64(a1, vld1q_u64((uint64_t*)(p + 16)));
+                a2 = veorq_u64(a2, vld1q_u64((uint64_t*)(p + 32)));
+                a3 = veorq_u64(a3, vld1q_u64((uint64_t*)(p + 48)));
+                a0 = veorq_u64(a0, vld1q_u64((uint64_t*)(p + 64)));
+                a1 = veorq_u64(a1, vld1q_u64((uint64_t*)(p + 80)));
+                a2 = veorq_u64(a2, vld1q_u64((uint64_t*)(p + 96)));
+                a3 = veorq_u64(a3, vld1q_u64((uint64_t*)(p + 112)));
+            }
+            a0 = veorq_u64(veorq_u64(a0, a1), veorq_u64(a2, a3));
+            sink += vgetq_lane_u64(a0, 0) ^ vgetq_lane_u64(a0, 1);
+        }
+        if (args.mode == 2) {
+            uint8_t* p = my;
+            uint8_t* end = my + slice;
+            uint64x2_t v = vdupq_n_u64(0x5A5A5A5A5A5A5A5Aull + r);
+            for (; p < end; p += 128) {
+                vst1q_u64((uint64_t*)(p + 0), v);
+                vst1q_u64((uint64_t*)(p + 16), v);
+                vst1q_u64((uint64_t*)(p + 32), v);
+                vst1q_u64((uint64_t*)(p + 48), v);
+                vst1q_u64((uint64_t*)(p + 64), v);
+                vst1q_u64((uint64_t*)(p + 80), v);
+                vst1q_u64((uint64_t*)(p + 96), v);
+                vst1q_u64((uint64_t*)(p + 112), v);
+            }
+        }
+#else
+        if (args.mode == 1) { // 非 NEON 编译 pass 的回退 (8路展开 u64 + 预取)
+            uint64_t* p = (uint64_t*)my;
+            uint64_t n = slice / 8, acc = 0;
+            for (uint64_t i = 0; i < n; i += 8) {
+                __builtin_prefetch(p + i + 64, 0, 0);
+                acc ^= p[i] ^ p[i + 1] ^ p[i + 2] ^ p[i + 3] ^ p[i + 4] ^ p[i + 5] ^ p[i + 6] ^ p[i + 7];
+            }
+            sink += acc;
+        }
+        if (args.mode == 2) {
+            uint64_t* p = (uint64_t*)my;
+            uint64_t n = slice / 8, v = 0x5A5A5A5A5A5A5A5Aull + r;
+            for (uint64_t i = 0; i < n; i += 8) {
+                p[i] = v; p[i + 1] = v; p[i + 2] = v; p[i + 3] = v;
+                p[i + 4] = v; p[i + 5] = v; p[i + 6] = v; p[i + 7] = v;
+            }
+        }
+#endif
+    }
+    s->sink = sink;
+    s->t1 = now_ns();
+    AscendC::DataStoreBarrier();
+    return 0;
+}
