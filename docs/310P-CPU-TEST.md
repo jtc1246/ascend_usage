@@ -223,5 +223,6 @@ AICPU **不能**向 AI Core 提交任务 (下发链路全在 host runtime, 设�
 | [aicpu_tests/13_bridge](../aicpu_tests/13_bridge) | 远端页迁回验证 / cust 进程隔离与共享通道探测 (全禁) / core↔core 跨芯 host-BAR 中继 4.1µs |
 | [aicpu_tests/14_cpubench](../aicpu_tests/14_cpubench) | 单核纯算力 9 项 vs EPYC 9115 / 指针追逐缓存层级 / 分级读带宽 |
 | [aicpu_tests/15_watchdog_selfpatch](../aicpu_tests/15_watchdog_selfpatch) | 驱动 rootfs 看门狗指令定位 + 当前 cust 进程运行时定点 patch, 45/120 秒存活验证 |
+| [aicpu_tests/16_orphan_cleanup](../aicpu_tests/16_orphan_cleanup) | 关闭看门狗后 host `_Exit` 异常退出: 数秒内自动清理 AICPU 任务, 新进程恢复正常 |
 
 运行方式 (每个目录相同): `CANN_HOME` 指向新布局 CANN (默认 `/usr/local/Ascend/cann`), 可选 `CMAKE_BIN` 指定 cmake, 然后 `./compile.sh && ./run.sh`。各目录的 `run*.log` 是本次实测的原始输出。

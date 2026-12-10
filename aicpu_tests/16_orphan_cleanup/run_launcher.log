@@ -1,0 +1,2 @@
+ℹ️ base=0xdfffed330000 原指令=0x54fffc43 mprotect=0 patch后=0x17ffffe2
+⚠️ host 现在直接 _Exit, 不写停止标志; 设备任务最晚 90 秒自行退出

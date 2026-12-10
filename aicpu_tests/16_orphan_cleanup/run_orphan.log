@@ -1,0 +1,49 @@
+launcher_exit=0 elapsed=4s
+==== t=4s AICPU 使用率
+	DDR Capacity(MB)               : 47301
+	DDR Usage Rate(%)              : 3
+	DDR Hugepages Total(page)      : 0
+	DDR Hugepages Usage Rate(%)    : 0
+	Aicore Usage Rate(%)           : 0
+	Aicpu Usage Rate(%)            : 7
+	Ctrlcpu Usage Rate(%)          : 13
+	Vectorcore Usage Rate(%)       : 0
+	DDR Bandwidth Usage Rate(%)    : 0
+	DVPP VDEC Usage Rate(%)        : 0
+	DVPP VPC Usage Rate(%)         : 0
+	DVPP VENC Usage Rate(%)        : 0
+	DVPP JPEGE Usage Rate(%)       : 0
+	DVPP JPEGD Usage Rate(%)       : 0
+==== t=10s AICPU 使用率
+	DDR Capacity(MB)               : 47301
+	DDR Usage Rate(%)              : 3
+	DDR Hugepages Total(page)      : 0
+	DDR Hugepages Usage Rate(%)    : 0
+	Aicore Usage Rate(%)           : 0
+	Aicpu Usage Rate(%)            : 0
+	Ctrlcpu Usage Rate(%)          : 2
+	Vectorcore Usage Rate(%)       : 0
+	DDR Bandwidth Usage Rate(%)    : 0
+	DVPP VDEC Usage Rate(%)        : 0
+	DVPP VPC Usage Rate(%)         : 0
+	DVPP VENC Usage Rate(%)        : 0
+	DVPP JPEGE Usage Rate(%)       : 0
+	DVPP JPEGD Usage Rate(%)       : 0
+==== t=15s AICPU 使用率
+	DDR Capacity(MB)               : 47301
+	DDR Usage Rate(%)              : 3
+	DDR Hugepages Total(page)      : 0
+	DDR Hugepages Usage Rate(%)    : 0
+	Aicore Usage Rate(%)           : 0
+	Aicpu Usage Rate(%)            : 0
+	Ctrlcpu Usage Rate(%)          : 0
+	Vectorcore Usage Rate(%)       : 0
+	DDR Bandwidth Usage Rate(%)    : 0
+	DVPP VDEC Usage Rate(%)        : 0
+	DVPP VPC Usage Rate(%)         : 0
+	DVPP VENC Usage Rate(%)        : 0
+	DVPP JPEGE Usage Rate(%)       : 0
+	DVPP JPEGD Usage Rate(%)       : 0
+==== t=15 新进程健康检查
+✅ 新进程 AICPU 任务提交与完成正常
+✅ 观察结束

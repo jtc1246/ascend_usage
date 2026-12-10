@@ -1,0 +1,4 @@
+/root/ascend-npu-test/ascend_usage/aicpu_tests/16_orphan_cleanup/cmake_build/CMakeFiles/demo.dir
+/root/ascend-npu-test/ascend_usage/aicpu_tests/16_orphan_cleanup/cmake_build/CMakeFiles/health_demo.dir
+/root/ascend-npu-test/ascend_usage/aicpu_tests/16_orphan_cleanup/cmake_build/CMakeFiles/edit_cache.dir
+/root/ascend-npu-test/ascend_usage/aicpu_tests/16_orphan_cleanup/cmake_build/CMakeFiles/rebuild_cache.dir
