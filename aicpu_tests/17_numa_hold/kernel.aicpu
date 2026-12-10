@@ -1,0 +1,69 @@
+#include "aicpu_api.h"
+#include "args.h"
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <ctime>
+#include <sys/mman.h>
+
+#define ESCAPE(p) asm volatile("" :: "r"(p) : "memory")
+static inline uint64_t now_ns() {
+    timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
+}
+
+static void read_nodes(uint8_t* p, uint64_t* n0, uint64_t* n1) {
+    *n0 = ~0ull;
+    *n1 = ~0ull;
+    FILE* f = fopen("/proc/self/numa_maps", "r");
+    if (!f) return;
+    char line[2048];
+    while (fgets(line, sizeof(line), f)) {
+        uint64_t addr = 0;
+        if (sscanf(line, "%lx", &addr) != 1 || addr != (uint64_t)p) continue;
+        const char* s0 = strstr(line, "N0=");
+        const char* s1 = strstr(line, "N1=");
+        if (s0) *n0 = strtoull(s0 + 3, nullptr, 10);
+        if (s1) *n1 = strtoull(s1 + 3, nullptr, 10);
+        break;
+    }
+    fclose(f);
+}
+
+__global__ __aicpu__ uint32_t hold_kernel(HoldArgs args) {
+    uint64_t* o = args.out;
+    size_t sz = args.size;
+    uint8_t* p = (uint8_t*)mmap(nullptr, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    o[7] = (uint64_t)p;
+    if (p == MAP_FAILED) { o[0] = ~0ull; AscendC::DataStoreBarrier(); return 1; }
+    memset(p, 0x33, sz);
+    ESCAPE(p);
+    read_nodes(p, &o[1], &o[2]);
+    o[0] = 1;
+    AscendC::DataStoreBarrier();
+    uint64_t start = now_ns();
+    while (*(volatile uint64_t*)args.ctrl == 0) {
+        if (now_ns() - start > 20000000000ull) break;
+    }
+    for (int r = 0; r < 2; r++) {
+        memset(p, 0x44 + r, sz);
+        ESCAPE(p);
+        uint64_t* q = (uint64_t*)p, acc = 0;
+        for (size_t i = 0; i < sz / 8; i++) acc += q[i];
+        ESCAPE(&acc);
+    }
+    uint64_t t0 = now_ns();
+    uint64_t* q = (uint64_t*)p, acc = 0;
+    for (size_t i = 0; i < sz / 8; i++) acc += q[i];
+    ESCAPE(&acc);
+    o[5] = sz * 1000 / (now_ns() - t0);
+    t0 = now_ns();
+    memset(p, 0x55, sz);
+    ESCAPE(p);
+    o[6] = sz * 1000 / (now_ns() - t0);
+    read_nodes(p, &o[3], &o[4]);
+    munmap(p, sz);
+    AscendC::DataStoreBarrier();
+    return 0;
+}

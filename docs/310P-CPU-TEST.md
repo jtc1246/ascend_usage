@@ -157,9 +157,11 @@ AICPU **不能**向 AI Core 提交任务 (下发链路全在 host runtime, 设�
 - ⚠️ **绝对不要在 AICPU 任务里解引用另一个 device 的 GM 指针** (aclrtMalloc 的 VA 是按 device 的地址空间): 不是 SIGSEGV 而是**总线级挂死** — 任务永久卡住, 28 秒后看门狗杀进程, 一切连坐 (实测复现 3 次, 其中一次是缓冲误分配在对方芯上的乌龙)。SIGSEGV 捕获机制对普通野指针 (如地址 16) 工作正常, 对这种挂死无效
 - `sigaction` + `sigsetjmp/siglongjmp` 在 kernel 里可用, 可以把野指针访问变成可恢复错误
 
-### 9.2 远端内存钉不住, 跨芯桥只能靠 host (aicpu_tests/13; 完整排查记录见 [310P-CPU-LIMITS.md](310P-CPU-LIMITS.md))
+### 9.2 远端内存保持与跨芯桥 (aicpu_tests/13, 17; 完整排查记录见 [310P-CPU-LIMITS.md](310P-CPU-LIMITS.md))
 
-- **"占满本地→分配→释放占位"借不长远端内存**: numa_balancing=1 (且 set_mempolicy 被禁), 本地腾出空间后内核自动把远端页迁回本地 (实测 2GB 溢到 node1 的 576MB 在释放占位并几轮触碰后全部回流, 读带宽恢复本地值)。反过来这是个好性质: 本地紧张时 malloc 自动借对面、宽松后自动搬回来, 全程不用管
+- **"占满本地→分配→释放占位"借不长远端内存**: numa_balancing=1 (且 set_mempolicy 被禁), 本地腾出空间后内核自动把远端页迁回本地。17 的对照实测: 释放占位后 2GB 中只剩 65536 页 (~256MB) 还在 node1, 其余全部回流
+- **但"保持本芯占满"可以稳定使用另一芯内存 (aicpu_tests/17)**: 本芯 GM 占位不释放期间, 远端分配及后续多轮读写不会回迁 — 初始和最终 `N0=278 N1=524011` 完全一致 (2GB, 524288 页, 少量系统页差)。用法: ① host 用 aclrtMalloc 吃满本芯 GM; ② AICPU 用普通匿名 `mmap` 分配并触碰目标内存, 自然溢到 node1; ③ 整个使用周期都保持占位, 最后先 `munmap` 远端再释放占位。代价是必须一直占着本芯 GM, 不适合同时需要本芯大量空闲内存的场景
+- 其它定向手段实测均不可用: `mbind`/`move_pages`/`set_mempolicy_home_node`/`mlock`/`mlock2` 全 EPERM; `MAP_LOCKED` 不生效 (`smaps Locked=0` 且仍回迁); `prlimit64` 提额也 EPERM; `sched_setaffinity` 切到另一芯 CPU 同样 EPERM
 - **两颗芯的任务跑在两个独立的 cust 进程里** (pid 不同), 且沙箱堵死了所有进程间共享通道: shm_open 失败、全文件系统只读 (/dev/shm /tmp /var/tmp /run 都建不了文件)、SysV shmget 失败 — **纯 AICPU 的跨芯桥 (A↔共享内存↔B) 不可行**
 - 跨芯 core↔core 同步的实用通道是 **host 用 BAR MMIO 当中继**: core0 写本芯 GM 标志 → host BAR 轮询读到 → BAR 写入芯 1 GM → core1 (dcci 轮询) 应答原路返回, 实测 **端到端往返 4.1 µs** (单程 ~2µs; 对照纯 memcpy 中转的小包往返 ~19µs)。AICPU 在这条链路上帮不上忙
 
@@ -224,5 +226,6 @@ AICPU **不能**向 AI Core 提交任务 (下发链路全在 host runtime, 设�
 | [aicpu_tests/14_cpubench](../aicpu_tests/14_cpubench) | 单核纯算力 9 项 vs EPYC 9115 / 指针追逐缓存层级 / 分级读带宽 |
 | [aicpu_tests/15_watchdog_selfpatch](../aicpu_tests/15_watchdog_selfpatch) | 驱动 rootfs 看门狗指令定位 + 当前 cust 进程运行时定点 patch, 45/120 秒存活验证 |
 | [aicpu_tests/16_orphan_cleanup](../aicpu_tests/16_orphan_cleanup) | 关闭看门狗后 host `_Exit` 异常退出: 数秒内自动清理 AICPU 任务, 新进程恢复正常 |
+| [aicpu_tests/17_numa_hold](../aicpu_tests/17_numa_hold) | 跨芯内存对照: 释放本芯占位会回迁, 保持占满则 N0/N1 完全稳定 |
 
 运行方式 (每个目录相同): `CANN_HOME` 指向新布局 CANN (默认 `/usr/local/Ascend/cann`), 可选 `CMAKE_BIN` 指定 cmake, 然后 `./compile.sh && ./run.sh`。各目录的 `run*.log` 是本次实测的原始输出。

@@ -76,12 +76,16 @@
 | 1 | 直接解引用另一个 device 的 GM 指针 (aclrtMalloc 的 VA) | **总线级挂死**: load 永不返回, 不是 SIGSEGV (handler 装好也没用, 对地址 16 这类普通野指针倒是能正常捕获), 28 秒后看门狗杀进程连坐。复现 3 次, 其中 1 次是缓冲误分配在另一 device 的 current context 上 — 多 device 程序给 AICPU 传指针前必须核对分配时的 context, 这个坑极隐蔽 |
 | 2 | `set_mempolicy(MPOL_BIND)` 绑定 node 后 malloc | seccomp 拦截, 返回 -1 (`get_mempolicy` 同样被拦, 连查询页面落点都不行, 只能靠 node MemFree 差值推断) |
 | 3 | "占满本地 → malloc 溢到对面 → 释放本地占位"钉住远端页 | **钉不住**: 占满时分配确实落到远端 node (可用, 远端读 4.1 / 写 5.1 GB/s, 本地 6.7 / 23.6), 但 `numa_balancing=1` 且无法关闭 (文件系统只读), 本地腾出空间后内核把页自动迁回本地, 几轮触碰后全部回流 |
+| 3b | 上述过程**不释放本地占位** (aicpu_tests/17) | **可以稳定使用**: 本芯 GM 保持占满期间, 远端初始/最终页数完全一致 (N0=278 N1=524011, 2GB 多轮读写不回迁)。代价是使用周期内必须持续占着本芯 GM, 用完先 `munmap` 远端再释放占位 |
+| 3c | `mbind` / `move_pages` / `set_mempolicy_home_node` 定向到 node1 | 全部 -1 EPERM (seccomp), `/proc/self/numa_maps` 验证落点未变 |
+| 3d | `mlock` / `mlock2` 防回迁 | 全部 EPERM; `MAP_LOCKED` 虽能建映射但 `smaps Locked=0`, 释放占位后仍回迁; `prlimit64` 提额同样 EPERM; `sched_setaffinity` 切到另一芯 CPU 也 EPERM |
 | 4 | 两芯的 AICPU 任务共享一块内存 (做纯卡内跨芯桥) | 全堵死: 两芯任务跑在**两个独立的 cust 进程** (pid 不同) → malloc 不共享; `shm_open` 失败; `/dev/shm` `/tmp` `/var/tmp` `/run` `/home` 全只读, 建不了任何文件 → 文件 mmap MAP_SHARED 不可行; SysV `shmget` 失败。沙箱只留了"算 + 读系统文件 + 读写本 device GM/堆/栈" |
 
 ### 2.3 结论与替代
 
 - **被动借用是正常功能**: 本芯内存紧张时 malloc 自动落到对面芯 (带宽打 6~8 折), 宽松后自动迁回, 全程无感 — 对"AICPU 自己的工作内存"这个用途反而省心
-- **主动常驻对面 / 两芯共享**: 当前版本做不到, 别设计依赖它的方案
+- **需要稳定使用另一芯内存时用"保持本芯占满"方案** (aicpu_tests/17): host 先用 aclrtMalloc 吃满本芯 GM, AICPU 普通匿名 `mmap` 自然溢到 node1, 整个使用周期不释放占位, 最后先 `munmap` 远端再释放占位。对照日志: 释放后只剩 65536 页在 node1, 保持则初始/最终 N0/N1 完全不变。它不依赖 `mbind`/`mlock`/CPU 亲和性, 适合长期大缓冲; 缺点是会长期占着本芯 GM
+- **主动指定远端节点 / 两颗芯共享**: 上述 NUMA 定向接口均被 seccomp 禁止, 没有零成本方案, 别设计依赖它们的方案
 - 跨芯同步的实用通道是 **host 用 BAR MMIO 当中继** (core0 ↔ host ↔ core1 端到端往返 4.1µs, aicpu_tests/13 的 demo2), 跨芯数据仍走 DMA 经 host 中转; AICPU 在跨芯链路上帮不上忙
 
 ## 3. AICPU 不能下发 kernel (附: 等效方案已验证)
@@ -91,6 +95,8 @@
 - 下发链路 (`aclrtBinaryLoadFromData` / `rtsLaunchCpuKernel` / 写 SQ 提交队列) 全部在 host 侧 runtime 里, 设备侧没有对应用户接口; 任务只能由 host 提交进 stream、由卡上 TS 派发, AICPU 只是被派发的引擎之一
 - 沙箱现状让它更没悬念: cust 进程连建线程/建文件/shm/mempolicy 都被 seccomp 禁了 (见第 1、2 节), 不存在暴露任务队列的可能
 - HCCL/MC2 在 910 系列上的"设备侧 AICPU 驱动任务"是华为固件特权代码的内部用法 (toolkit 里的 aicpu_hccl/aicpu_mc2 可证), 不对用户开放
+- **底层 HAL 复核 (HDK 26.1.1)**: `halSqTaskSend` 在设备库里就是 `NOT_SUPPORT` 桩 (`0xfd554: mov w0, #65534; ret`); host 实际走的 `halSqMemGet + halSqMsgSend` 路径在 cust 里能解析并进入, 但对 host 已存在的 stream SQ 返回 `cmdPtr=null` (SQ 内存未映射到 cust 进程), `TSDRV_FLAG_REUSE_SQ` 也失败于 `TsDrvGetSqDbMmap`。cust 持有的 fd 是 `/dev/npu_device_cust`, 不能替代普通 devdrv fd 完成 SQ 门铃映射; 再开 `devdrv_device0` 又是 EAGAIN。结论仍是不能从 AICPU 向 host 已建 stream 直接提交 AI Core 任务
+- 注意测试判据: **空 target stream 的 sync 成功不能证明 NOP 已提交**, 必须同时检查发送函数确实执行、SQ slot 非空以及目标 stream 的完成状态; 本调查早期就出现过 `dlsym` 失败提前返回、空流 sync 造成的假阳性
 - 未尝试的邪路: kernel 里 open /dev 下的驱动节点直接打 ioctl — 无文档、跨驱动版本必碎, 不建议投入
 
 **等效方案 (已验证, 见 [310P-CPU-TEST.md](310P-CPU-TEST.md) 7.1 节)**: host 预下发带 GM 门的 kernel, AICPU 写标志放行, 往返 1.4~1.8µs; 参数/分支选择通过 GM 任务描述符动态化。实测边界: 设备侧单流可排队 ~750+ 个预下发 kernel, host 异步补货 2.4µs/个; AI Core 自旋门不受 28s 看门狗管 (走 547s 算子超时), 比 AICPU 侧宽松得多。
