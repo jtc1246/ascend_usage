@@ -62,3 +62,14 @@
 - **被动借用是正常功能**: 本芯内存紧张时 malloc 自动落到对面芯 (带宽打 6~8 折), 宽松后自动迁回, 全程无感 — 对"AICPU 自己的工作内存"这个用途反而省心
 - **主动常驻对面 / 两芯共享**: 当前版本做不到, 别设计依赖它的方案
 - 跨芯同步的实用通道是 **host 用 BAR MMIO 当中继** (core0 ↔ host ↔ core1 端到端往返 4.1µs, aicpu_tests/13 的 demo2), 跨芯数据仍走 DMA 经 host 中转; AICPU 在跨芯链路上帮不上忙
+
+## 3. AICPU 不能下发 kernel (附: 等效方案已验证)
+
+**限制**: AICPU 任务无法向 AI Core (或 AICPU 自己) 提交新任务。
+
+- 下发链路 (`aclrtBinaryLoadFromData` / `rtsLaunchCpuKernel` / 写 SQ 提交队列) 全部在 host 侧 runtime 里, 设备侧没有对应用户接口; 任务只能由 host 提交进 stream、由卡上 TS 派发, AICPU 只是被派发的引擎之一
+- 沙箱现状让它更没悬念: cust 进程连建线程/建文件/shm/mempolicy 都被 seccomp 禁了 (见第 1、2 节), 不存在暴露任务队列的可能
+- HCCL/MC2 在 910 系列上的"设备侧 AICPU 驱动任务"是华为固件特权代码的内部用法 (toolkit 里的 aicpu_hccl/aicpu_mc2 可证), 不对用户开放
+- 未尝试的邪路: kernel 里 open /dev 下的驱动节点直接打 ioctl — 无文档、跨驱动版本必碎, 不建议投入
+
+**等效方案 (已验证, 见 [310P-CPU-TEST.md](310P-CPU-TEST.md) 7.1 节)**: host 预下发带 GM 门的 kernel, AICPU 写标志放行, 往返 1.4~1.8µs; 参数/分支选择通过 GM 任务描述符动态化。实测边界: 设备侧单流可排队 ~750+ 个预下发 kernel, host 异步补货 2.4µs/个; AI Core 自旋门不受 28s 看门狗管 (走 547s 算子超时), 比 AICPU 侧宽松得多。

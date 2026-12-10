@@ -99,6 +99,15 @@ GM 标志位 ping-pong 实测 (双方都是裸 load/store 轮询):
 - 含义: AICPU 可以当卡内 doorbell 主控, 以与 host BAR 直访同级的延迟 (~1.2µs) 放行预下发的自旋 AI Core kernel, 也可以通过 BAR 标志页与 host 做双向零 API 通信 (标志页探测复用 qwen3.8_27b_reference 的 qwen_npu/bar.h, 已拷贝到 aicpu_tests/07)
 - host↔AICPU 的 memcpy 路 12.3µs 与之前 host↔AI Core 的 memcpy doorbell (12.2µs) 一致, 瓶颈在 memcpy 链路不在对端
 
+### 7.1 AICPU 当调度员: 预下发 + 门控 (代替"从 AICPU 下发 kernel")
+
+AICPU **不能**向 AI Core 提交任务 (下发链路全在 host runtime, 设备侧无接口, 详见 [310P-CPU-LIMITS.md](310P-CPU-LIMITS.md) 第 3 节), 但预下发 + 门控可以凑出等效语义:
+
+- host 预下发带 GM 门 (db_gate 式自旋) 的 AI Core kernel, AICPU 写 GM 标志放行, **放行往返 1.4~1.8µs** (与 host 走 BAR 同级)
+- 动态参数: AICPU 放行前把任务描述符 (分支选择/shape/地址) 写进 GM, kernel 过门后先读描述符再干活; "动态选 kernel" = 预下发通用 worker 按描述符分支, 或多条带门的链由 AICPU 决定放行哪条 (未放行的用"跳过"标志统一收掉)
+- 边界条件 (均已实测): 预下发是消耗品, 每个 kernel 放行一次即结束, host 持续补货 (异步 launch 2.4µs/个, 设备侧单流可排队 ~750+); **AI Core 自旋门不受 28 秒看门狗管** (那是 AICPU cust 进程专属, AI Core 走 547s 算子超时), 门可以开很久; AICPU 调度员本体用续租常驻 (第 5 节)
+- 组合形态: host 批量预下发带门的 kernel 链 → 续租 AICPU 常驻任务当调度员 (放行 / 读结果 / 写描述符) → host 只补货和收发请求
+
 ## 8. AICPU 访显存带宽 (aicpu_tests/08)
 
 1GB 缓冲, 2 遍:
