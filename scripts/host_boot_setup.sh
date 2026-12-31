@@ -17,7 +17,7 @@ fail_count=0
 
 # ---- 1.1 NPU 设备节点权限 (必须) ----
 printf '== 1.1 NPU 设备节点权限 ==\n'
-dev_nodes=(/dev/davinci? /dev/davinci_manager /dev/devmm_svm /dev/hisi_hdc)
+dev_nodes=(/dev/davinci[0-9]* /dev/davinci_manager /dev/devmm_svm /dev/hisi_hdc) # 不能写 davinci?, ? 只匹配一位, 会漏掉 davinci10 及以上
 found_dev=0
 for dev in "${dev_nodes[@]}"; do
     [[ -e "${dev}" ]] || continue
@@ -85,7 +85,7 @@ else
     fail_count=$((fail_count + 1))
 fi
 
-for f in /dev/davinci? /dev/davinci_manager /dev/devmm_svm /dev/hisi_hdc; do
+for f in /dev/davinci[0-9]* /dev/davinci_manager /dev/devmm_svm /dev/hisi_hdc; do
     [[ -e "${f}" ]] || continue
     # devmm_svm 的驱动拒绝裸 open (与权限位无关, 实测 root 也被拒), 只验证权限位
     if [[ "${f}" == /dev/devmm_svm ]]; then

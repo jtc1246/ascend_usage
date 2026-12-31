@@ -22,10 +22,10 @@ LD_LIBRARY_PATH=/usr/local/Ascend/driver/lib64/driver:/usr/local/Ascend/driver/l
 ### 1.1 NPU 设备节点权限 (必须)
 
 ```bash
-chmod 666 /dev/davinci? /dev/davinci_manager /dev/devmm_svm /dev/hisi_hdc
+chmod 666 /dev/davinci[0-9]* /dev/davinci_manager /dev/devmm_svm /dev/hisi_hdc
 ```
 
-默认是 660, 容器内完全打不开。不做的症状 (容器内):
+⚠️ 不能写 `davinci?`: `?` 只匹配一个字符, 芯数 ≥10 时会漏掉 davinci10 及以上 (2026-12-31 加到 6 卡 12 芯后实际踩过, 漏掉的芯打不开导致 ACL 初始化照样崩溃)。默认是 660, 容器内完全打不开。不做的症状 (容器内):
 
 - 任何 ACL 程序初始化即崩溃: `terminate called after throwing an instance of 'std::logic_error'`, `what(): basic_string::_S_construct null not valid`, 进程返回码 -6 (SIGABRT)
 - 伴随驱动打印 `Failed to obtain the console log level. The possible causes are as follows: ...`
@@ -45,7 +45,7 @@ chmod 666 /sys/bus/pci/devices/<bdf>/resource4 /sys/bus/pci/devices/<bdf>/resour
 
 ```bash
 npu-smi info    # 两颗芯都识别、显存总量正常 (关 ECC 时每颗比开 ECC 多 3GB)
-for f in /dev/davinci? /dev/davinci_manager /dev/devmm_svm /dev/hisi_hdc; do
+for f in /dev/davinci[0-9]* /dev/davinci_manager /dev/devmm_svm /dev/hisi_hdc; do
     ( : <> "$f" ) && echo "✅ $f" || echo "❌ $f"    # 在容器内执行, 验证可读写打开
 done
 ```
