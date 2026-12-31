@@ -113,15 +113,6 @@ wait_for_npu_smi_card() {
     done
 }
 
-any_davinci_open() {
-    local fd target
-    for fd in /proc/[0-9]*/fd/*; do
-        target=$(readlink "$fd" 2>/dev/null) || continue
-        [[ $target == /dev/davinci* ]] && return 0
-    done
-    return 1
-}
-
 log "===== 开始 NPU 恢复 ====="
 mapfile -t expected < <(all_bdfs)
 if (( ${#expected[@]} == 0 )); then
@@ -141,7 +132,8 @@ done
 wait_for_bound_chips || true
 
 # A card can be driver-bound but absent from npu-smi if devmng loaded too late.
-# Repair that state only after a valid npu-smi response, and never with open NPU fds.
+# Repair that state only after a valid npu-smi response. Visibility alone gates
+# recovery; open NPU fds do not prevent an unbind/reset/bind cycle.
 if npu_smi_snapshot; then
     mapfile -t visible < <(visible_bdfs)
     for bdf in $(bound_bdfs); do
@@ -151,12 +143,7 @@ if npu_smi_snapshot; then
             if wait_for_npu_smi_card "$bdf" 60; then
                 continue
             fi
-            if any_davinci_open; then
-                log "检测到有进程正在使用 /dev/davinci*，跳过重绑 $bdf，避免影响业务"
-                failed=1
-                continue
-            fi
-            log "$bdf: 已绑定但 npu-smi 不可见，执行 unbind → reset → bind"
+            log "$bdf: 已绑定但 npu-smi 不可见，执行 unbind → reset → bind（可能中断该卡上的进程）"
             if ! echo "$bdf" > "$DRIVER_DIR/unbind" 2>/dev/null; then
                 log "$bdf: unbind 失败"
                 failed=1
