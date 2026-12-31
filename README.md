@@ -65,6 +65,18 @@ export BUILD_DIR="$PWD/demos/build"
 - [qwen3.8_27b_reference](https://github.com/jtc1246/qwen3.8_27b_reference)：基于本仓库环境与用法的完整实际项目，Qwen3.8-27B 在 310P 上的从零推理实现（W4A8、cube attention、双芯张量并行），实现说明见其 [qwen3.8_27b_reference/blob/main/docs/npu_impl.md](https://github.com/jtc1246/qwen3.8_27b_reference/blob/main/docs/npu_impl.md)。
 - [glm5.3-mixed](https://github.com/jtc1246/glm5.3-mixed)：GLM-5.3 (753B MoE) 的 GPU + 4x Atlas 300I Duo (8 芯) 混合推理，路由专家 W4A8 八芯张量并行、1M 上下文。
 
+## 缺卡后的手动恢复
+
+当 `lspci -d 19e5:d500` 能看到卡、但驱动或 `npu-smi` 识别不全时，可运行：
+
+```bash
+sudo ./scripts/npu-recover.sh
+```
+
+脚本逐卡尝试直接 bind，失败后执行 bus reset 并重新 bind，等待芯片和 npu-smi 注册完成，最后输出恢复结果。健康且可见的卡不会被修改，可重复运行；不会设置开机自动执行。日志写入 `/var/log/npu-recover.log`。
+
+有进程正在使用 `/dev/davinci*` 时，不要对正常工作中的卡做恢复操作；脚本会跳过需要重绑的占用卡。
+
 ## 官方资源
 
 - CANN 文档中心: [www.hiascend.com/document](https://www.hiascend.com/document)
